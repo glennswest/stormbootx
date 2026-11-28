@@ -4,6 +4,7 @@
 <!-- New unreleased changes go here -->
 
 ### 2026-11-28
+- **test:** #172: add an arm1 KVM USB-golden check with RTL8139 behind a PCIe-to-PCI bridge and a QEMU bridge-helper LAN backend. It checks QEMU's guest PCI tree and StormBootX startup; the shipped Orion-only NIC driver cannot lease through RTL8139.
 - **fix:** #266–#269: host `cargo test --locked` and `cargo check --locked --all-targets` use `std` for the four UEFI binaries on Linux; UEFI targets keep `no_std`, their allocator and panic handler.
 
 ## [v0.47.0] — 2026-11-28

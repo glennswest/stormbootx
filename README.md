@@ -1714,6 +1714,14 @@ RTL8125/RTL8126 from the board firmware's driver, as every stormnic driver
 takes its NICs since #202, and any other NIC stays the firmware's. It is a
 separate golden so an arm64 failure never holds up the x86 ones;
 storminstall picks it by its manifest row's `"arch": "arm64"`.
+For an arm1 KVM PCI wiring check, run
+`tests/arm1-rtl8139-bridge.sh <sealed-arm64-disk.img> <LAN-bridge>` as a user
+with access to `/dev/kvm`. The host must have the named Linux bridge and a
+QEMU bridge helper allowed to attach a TAP to it. The script puts RTL8139
+behind a PCIe-to-PCI bridge on QEMU `virt`, checks its 10ec:8139 PCI ID
+through QMP, and requires StormBootX to start from the USB image. This
+checks the device and bridged VM port; the ARM64 medium's RTL8125/RTL8126
+driver does not bind RTL8139, so a DHCP lease needs a matching UEFI NIC driver.
 `build-boot-agent.sh --arch arm64` lays any arm64 medium down. Every build
 checks the medium (`EFI_NAME=BOOTAA64.EFI tests/iso-layout.sh`) and boots it
 under AAVMF, EDK2's arm64 firmware on QEMU's `virt` machine

@@ -100,6 +100,10 @@ firmware's driver as every family is since #202; QEMU has no Realtek, so
 the stub engine, set the RTC from the SNTP stub, attach the NVMe/TCP stub,
 read the 96 MiB payload (tcp4probe for aarch64, as `BOOTAA64.EFI`) through
 its BlockIO and start it, and the payload must read the hand-down back.
+The separate `tests/arm1-rtl8139-bridge.sh` check for #172 is prepared for
+arm1 KVM: it requires a host LAN bridge and authorized QEMU bridge helper,
+adds a PCIe-to-PCI bridge for RTL8139, and checks the PCI ID and USB startup.
+It has not run on arm1 yet; the ARM64 medium has no RTL8139 driver.
 
 `tests/repro.sh` (#53) builds `stormbootx.efi` from two paths with two
 `CARGO_HOME`s and requires the same bytes: `build.rs` links with `/Brepro`

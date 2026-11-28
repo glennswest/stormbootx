@@ -1,5 +1,15 @@
 # Work plan
 
+### Arm1 RTL8139 bridge check (#172)
+
+- [x] Add a KVM USB-golden test command that puts RTL8139 behind QEMU's
+      PCIe-to-PCI bridge and joins its TAP to a named host LAN bridge.
+- [ ] Run it on arm1 with the sealed ARM64 golden after the host grants an
+      unprivileged QEMU bridge helper access to the LAN bridge. Record the
+      10ec:8139 PCI tree, StormBootX serial startup, and result on #172.
+- [ ] Test the O6N's actual RTL8125/RTL8126 bind, lease, claim and payload
+      handoff on the board; RTL8139 cannot establish that hardware result.
+
 ### Done
 
 - [x] #6 — size the NVMe transfer from the controller's MDTS. Was derived
