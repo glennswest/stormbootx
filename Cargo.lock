@@ -209,7 +209,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "stormblock-screen-spec"
 version = "1.0.0"
-source = "git+https://github.com/glennswest/stormblock?rev=b74b783e094ad04086ee1c576bc76d5f2aaf9add#b74b783e094ad04086ee1c576bc76d5f2aaf9add"
+source = "git+https://github.com/glennswest/stormblock?rev=e6a6400188d3ce0047176576e74ee8b212bc41cc#e6a6400188d3ce0047176576e74ee8b212bc41cc"
 dependencies = [
  "ab_glyph",
  "libm",
