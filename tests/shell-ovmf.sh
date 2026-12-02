@@ -124,8 +124,12 @@ if [[ -n "${LOCAL_EFI:-}" ]]; then
         echo "start=2048, size=16384, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B" \
             | sfdisk --quiet --label gpt "$W/stale.img"
         dd if="$W/stale-esp.img" of="$W/stale.img" bs=1M seek=1 conv=notrunc status=none
-        ldisk+=(-drive if=none,id=stale,format=raw,file="$W/stale.img"
-                -device virtio-blk-pci,drive=stale,addr=0x3)
+        # OVMF connects what its boot order names first, so the stale disk
+        # takes the installed disk's bootindex to be first in handle order.
+        ldisk=(-drive if=none,id=ld,format=raw,file="$W/local.img"
+               -device virtio-blk-pci,drive=ld,addr=0x7,bootindex=3
+               -drive if=none,id=stale,format=raw,file="$W/stale.img"
+               -device virtio-blk-pci,drive=stale,addr=0x3,bootindex=2)
     fi
 elif [[ -n "${STALE_DISK:-}" ]]; then
     die "STALE_DISK needs LOCAL_EFI"
