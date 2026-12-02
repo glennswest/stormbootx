@@ -10,10 +10,11 @@ portal boots (#271).
 - `--tcp rst` answers every TCP SYN with a RST, so a claim fails at once;
   `--tcp drop` (the default) ignores it, so a connection on this NIC times
   out and another NIC is tried (a RST is an answer; stormbootx then stops).
+- `--mtu N`: option 26, the interface MTU, in the offer and the ack (#165).
 - `--ping`: once the guest holds its lease, five ICMP echoes to 10.9.0.10,
   then `ping: N/5 replied` in the log and exit (#217).
 
-usage: dhcp-peer.py GUEST_PORT PEER_PORT LOG [--root-path TEXT] [--tcp rst|drop] [--ping]
+usage: dhcp-peer.py GUEST_PORT PEER_PORT LOG [--root-path TEXT] [--mtu N] [--tcp rst|drop] [--ping]
 """
 import argparse, socket, struct, time
 
@@ -22,6 +23,7 @@ ap.add_argument("guest_port", type=int)
 ap.add_argument("peer_port", type=int)
 ap.add_argument("log")
 ap.add_argument("--root-path")
+ap.add_argument("--mtu", type=int)
 ap.add_argument("--tcp", choices=("rst", "drop"), default="drop")
 ap.add_argument("--ping", action="store_true")
 args = ap.parse_args()
@@ -63,6 +65,8 @@ def dhcp_reply(req, kind, guest_mac):
     if args.root_path is not None:
         rp = args.root_path.encode()
         opts += bytes([17, len(rp)]) + rp
+    if args.mtu is not None:
+        opts += bytes([26, 2]) + struct.pack("!H", args.mtu)
     opts += b"\xff"
     udp_body = bootp + opts
     udp = struct.pack("!HHHH", 67, 68, 8 + len(udp_body), 0) + udp_body
@@ -70,6 +74,8 @@ def dhcp_reply(req, kind, guest_mac):
 
 
 rp_note = " with root path %r" % args.root_path if args.root_path is not None else ""
+if args.mtu is not None:
+    rp_note += ", MTU %d" % args.mtu
 guest_mac, leased, sent, replies, seq = None, None, 0, 0, 0
 next_ping = None
 deadline = time.time() + 900
