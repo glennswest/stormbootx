@@ -260,14 +260,17 @@ fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# The stormboot.conf heredocs below are unquoted, so they expand $VARS: never
+# put a backquote or $( in their text, which bash would run as a command
+# (#275: a backquoted "claim = no" did). tests/pin-conf.sh checks.
 if [[ "$PIN" == "yes" ]]; then
     cat > "$WORK/stormboot.conf" <<CONF
 # stormbootx — this stick names its portal and nothing else.
 #
 # No claim: this machine attaches exactly here, on exactly this namespace,
 # wherever it is plugged in. That is what --pin is for; the ordinary stick
-# claims its image by service tag instead. `claim = no` says so: without it
-# the claim is on, and an engine's answer (or a `local` intent) would replace
+# claims its image by service tag instead. "claim = no" says so: without it
+# the claim is on, and an engine's answer (or a "local" intent) would replace
 # the namespace below (#234).
 #
 # Read from \stormboot\stormboot.conf on the media this booted from, found via

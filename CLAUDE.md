@@ -48,6 +48,7 @@ sc-build 'cargo build --release --target x86_64-unknown-uefi && mkdir -p t && \
   tests/esp-ovmf.sh $R/espprobe.efi $R/tcp4probe.efi && \
   STORMNIC_DRIVERS="virtio mlx5 e1000e igb realtek" scripts/build-nic-drivers.sh $PWD/t/nd && \
   VIRTIO_EFI=t/nd/stormnic-virtio.efi MLX5_EFI=t/nd/stormnic-mlx5.efi E1000E_EFI=t/nd/stormnic-e1000e.efi IGB_EFI=t/nd/stormnic-igb.efi tests/net-ovmf.sh $R/stormbootx.efi $R/tcp4probe.efi && \
+  tests/pin-conf.sh $R/stormbootx.efi && \
   scripts/build-boot-agent.sh --iso --binary $R/stormbootx.efi --media shelltest --output $PWD/t/s.iso && \
   LAYOUT=cd-last tests/shell-ovmf.sh t/s.iso old "media       : shelltest" && \
   LAYOUT=cd-last tests/shell-ovmf.sh t/s.iso ovmf "media       : shelltest" && \
@@ -246,6 +247,8 @@ network and checks the panel through QEMU monitor screendumps
 (`tests/screen.py`): the header bar drawn, the failed step red, F2 to the
 details and Esc back, and no panel text in the serial log. `SCREEN_PNG=1`
 (it and net-ovmf's `shipped` boot) prints each dump as a base64 PNG line.
+
+`tests/pin-conf.sh STORMBOOTX.EFI` (#275) reads `build-boot-agent.sh`'s stormboot.conf heredocs (`<<CONF`, unquoted, so they expand): no backquote or `$(` in their text, which bash would run. It then builds a `--pin` stick, with no bash error on stderr, and its stormboot.conf must carry the comment whole and the pinned values.
 
 `tests/iso-layout.sh ISO …` checks an ISO is isohybrid with a FAT12 ESP,
 the layout Aptio 4 boots (#55). `tests/usb-layout.sh IMG [TREE]` (#185) checks

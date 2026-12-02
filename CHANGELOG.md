@@ -3,6 +3,12 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+### Fixed
+- #275: `build-boot-agent.sh --pin` no longer runs `claim` while it writes `stormboot.conf`. The comment's backquoted `claim = no` (and `local`) sat in an unquoted heredoc, so bash ran them as commands (`claim: command not found`) and left a hole in the comment on every pinned medium. The values were unaffected. They are now plain quotes.
+
+### Tests
+- #275: `tests/pin-conf.sh` refuses a backquote or `$(` in any stormboot.conf heredoc's text, then builds a `--pin` stick and checks its stormboot.conf line by line.
+
 ## [v0.47.2] — 2026-12-01
 
 ### Fixed
