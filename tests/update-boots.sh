@@ -250,13 +250,18 @@ FIX="$ROOT/tests/fixtures"
 # updater restarts; then both Shell 2.31 and Shell 2.x must launch the new
 # medium even with stormbootx_started=yes left in the variable store.
 if [[ -n "${LEGACY_EFI:-}" ]]; then
-    [[ -s "$LEGACY_EFI" && -s "${LEGACY_STARTUP:-}" ]] || die "v0.35.0 update inputs are missing"
+    [[ -s "$LEGACY_EFI" && -x "${LEGACY_ROOT:-}/scripts/build-boot-agent.sh" ]] \
+        || die "v0.35.0 update inputs are missing"
     current_img=$IMG
     IMG="$W/legacy.img"
-    "$ROOT/scripts/build-boot-agent.sh" --binary "$LEGACY_EFI" --no-launcher \
+    # v0.35.0's own packaging lays the stick down as v0.35.0 wrote it: no
+    # launcher, its stormboot.conf (version = 0.35.0) and its startup.nsh.
+    # This checkout's script would refuse the binary for not carrying
+    # Cargo.toml's version.
+    "$LEGACY_ROOT/scripts/build-boot-agent.sh" --binary "$LEGACY_EFI" \
         --engine 10.0.2.2 --api-port "$PORT" --port "$NVME_PORT" --nsid 1 \
         --ntp "10.0.2.2:$NTP_PORT" --update "$URL" --output "$IMG" >/dev/null
-    mcopy -o -i "$IMG@@$OFF" "$LEGACY_STARTUP" ::/startup.nsh
+    same /startup.nsh "$LEGACY_ROOT/media/startup.nsh.crlf"
     release 4 "$UPDATE_KEY"
     uboot legacy-0350 \
         "stormbootx 0.35.0" \

@@ -54,8 +54,8 @@ say "building v0.35.0 with the test key compiled in"
 ( cd "$T/legacy" && STORMBOOTX_UPDATE_TEST_KEY=$PUB STORMBOOTX_BUILD=legacy-update-test \
     cargo build --locked --release --target x86_64-unknown-uefi --bin stormbootx )
 cp "${CARGO_TARGET_DIR:-$ROOT/target}/x86_64-unknown-uefi/release/stormbootx.efi" "$T/stormbootx-0350.efi"
-sed 's/$/\r/' "$T/legacy/media/startup.nsh" > "$T/startup-0350.nsh"
+sed 's/$/\r/' "$T/legacy/media/startup.nsh" > "$T/legacy/media/startup.nsh.crlf"
 
 UPDATE_KEY="$T/key.pem" LEGACY_EFI="$T/stormbootx-0350.efi" \
-    LEGACY_STARTUP="$T/startup-0350.nsh" \
+    LEGACY_ROOT="$T/legacy" \
     "$ROOT/tests/net-ovmf.sh" "$T/stormbootx-testkey.efi" "$PAYLOAD"

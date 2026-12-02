@@ -11,6 +11,7 @@
 ### Tests
 - #263: the OVMF shell suite checks a stale guard and two media with both EFI Shell versions. The signed-update suite builds the v0.35.0 binary, updates its stick to this release, then boots that stick through both shells with the stale guard still present.
 - #263: `update-ovmf.sh` fetches the v0.35.0 tag from the repository's URL: sc-build's checkout has no `origin` remote, and the first full build of v0.47.2 stopped there (exit 128).
+- #263: the v0.35.0 stick is laid down by v0.35.0's own `build-boot-agent.sh` (its `stormboot.conf` and `startup.nsh`); this checkout's script refuses a binary that does not carry Cargo.toml's version, which stopped the second full build.
 
 ## [v0.47.1] — 2026-12-01
 
