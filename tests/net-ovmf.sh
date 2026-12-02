@@ -615,7 +615,11 @@ append_conf() { # ISO TEXT
     [[ -n "$off" ]] || die "no 0xEF partition in $1's MBR"
     mcopy -n -i "$1@@$off" ::/stormboot/stormboot.conf "$W/conf.tmp" || die "could not read $1's stormboot.conf"
     printf '%s\n' "$2" >> "$W/conf.tmp"
-    mcopy -o -i "$1@@$off" "$W/conf.tmp" ::/stormboot/stormboot.conf || die "could not write $1's stormboot.conf"
+    # A fixed time, so the same text makes the same medium (#271's two boots
+    # of one ISO): the file's own (-m), and mtools' clock for the rest.
+    touch -d @1767225600 "$W/conf.tmp"
+    SOURCE_DATE_EPOCH=1767225600 mcopy -m -o -i "$1@@$off" "$W/conf.tmp" ::/stormboot/stormboot.conf \
+        || die "could not write $1's stormboot.conf"
     say "stormboot.conf: added $2"
 }
 
@@ -1405,8 +1409,10 @@ if [[ -z "${NET_ONLY:-}" || "$NET_ONLY" == portal-default ]]; then
 fi
 # Two machines, one ISO: the two media are the same bytes.
 if [[ -s "$W/portal-forge1.iso" && -s "$W/portal-default.iso" ]]; then
-    cmp -s "$W/portal-forge1.iso" "$W/portal-default.iso" \
-        || die "[portal] the two boots' media differ: not one ISO into two stores"
+    cmp -s "$W/portal-forge1.iso" "$W/portal-default.iso" || {
+        cmp -l "$W/portal-forge1.iso" "$W/portal-default.iso" | head -8 | sed 's/^/  differs at /'
+        die "[portal] the two boots' media differ: not one ISO into two stores"
+    }
     say "[portal] one ISO ($(sha256sum < "$W/portal-forge1.iso" | cut -c1-16)…) booted into forge1 and into forge"
 fi
 
