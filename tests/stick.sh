@@ -371,4 +371,29 @@ stick find 0 --sys "$M/sys" --proc "$M/proc" --dev "$M/dev" --mnt "$T/mnt" -- \
     "find   : sde1: not read: mount" \
     "no stormbootx stick on this node; nothing to do" 'json:"outcome":"no-stick"'
 
+# --- gpt (#179): the 66 MiB disk image dd'd onto a bigger stick, its backup
+# GPT header at the image's end. A dry run says so and writes nothing; the
+# run moves it to the stick's end (sfdisk then finds no error, the partition
+# the same); a second run has nothing to do. --disk names the stick's disk
+# beside --esp, as find does for a mounted stick.
+G="$T/gptmachine"
+mkdir -p "$G/sys/block/sdz/queue" "$G/dev"
+truncate -s $((135168 * 512)) "$G/dev/sdz"
+echo "start=2048, size=131072, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B" | sfdisk --quiet --label gpt "$G/dev/sdz"
+truncate -s $((409600 * 512)) "$G/dev/sdz"
+echo 409600 > "$G/sys/block/sdz/size"; echo 512 > "$G/sys/block/sdz/queue/logical_block_size"
+sfdisk --verify "$G/dev/sdz" 2>&1 | grep -q "135167" || die "[gpt] the test stick's GPT is not misplaced to begin with"
+parts=$(sfdisk --dump "$G/dev/sdz" | grep 'start=')
+gbefore=$(sha256sum < "$G/dev/sdz")
+stick gptdry 0 --dry-run --esp "$O" --disk sdz --sys "$G/sys" --dev "$G/dev" -- \
+    "gpt    : sdz: would move the backup GPT header from LBA 135167 to 409599, the stick's end"
+[[ "$(sha256sum < "$G/dev/sdz")" == "$gbefore" ]] || die "[gptdry] the stick changed"
+stick gpt 0 --esp "$O" --disk sdz --sys "$G/sys" --dev "$G/dev" -- \
+    "gpt    : sdz: moved the backup GPT header from LBA 135167 to 409599, the stick's end"
+v=$(sfdisk --verify "$G/dev/sdz" 2>&1); printf '%s\n' "$v" | sed 's/^/  | /'
+grep -q "No errors detected" <<<"$v" && ! grep -q "135167" <<<"$v" || die "[gpt] sfdisk still finds the GPT wrong"
+[[ "$(sfdisk --dump "$G/dev/sdz" | grep 'start=')" == "$parts" ]] || die "[gpt] the partition changed"
+stick gptagain 0 --esp "$O" --disk sdz --sys "$G/sys" --dev "$G/dev" -- \
+    "gpt    : sdz: the backup GPT header is at the stick's end"
+
 say "PASS: stormbootx-stick ($(stat -c %s "$BIN") bytes, $TARGET)"

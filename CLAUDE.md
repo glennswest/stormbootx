@@ -44,6 +44,7 @@ sc-build 'cargo build --release --target x86_64-unknown-uefi && mkdir -p t && \
   rustc --edition 2021 --test src/bootrec.rs -o t/bootrec-test && ./t/bootrec-test && \
   rustc --edition 2021 --test src/wipe.rs -o t/wipe-test && ./t/wipe-test && \
   rustc --edition 2021 --test src/litehandoff.rs -o t/litehandoff-test && ./t/litehandoff-test && \
+  rustc --edition 2021 --test src/gptfix.rs -o t/gptfix-test && ./t/gptfix-test && \
   cargo test -p nvme-tcp-initiator && cargo clippy -p nvme-tcp-initiator --all-targets -- -D warnings && \
   R=${CARGO_TARGET_DIR:-target}/x86_64-unknown-uefi/release && \
   tests/esp-ovmf.sh $R/espprobe.efi $R/tcp4probe.efi && \

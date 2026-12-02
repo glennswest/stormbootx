@@ -59,6 +59,9 @@ mod sha256;
 #[allow(dead_code)]
 #[path = "../../../src/bootrec.rs"]
 mod bootrec;
+#[allow(dead_code)]
+#[path = "../../../src/gptfix.rs"]
+mod gptfix;
 
 use manifest::{Entry, Manifest, Setting, State, Verdict};
 
@@ -159,6 +162,7 @@ struct Opts {
     efivars: PathBuf,
     mnt: PathBuf,
     esp: Option<PathBuf>,
+    disk: Option<String>,
     update: Option<String>,
     boothelpers: String,
     mac: Option<String>,
@@ -170,13 +174,14 @@ struct Opts {
 const BOOTHELPERS: &str = "http://stormcentral.g8.lo/api/v1/boothelpers";
 
 const USAGE: &str = "usage: stormbootx-stick [--dry-run] [--status FILE] [--update URL] [--mac MAC]
-                        [--boothelpers URL] [--esp DIR] [--sys DIR] [--proc DIR] [--dev DIR] [--efivars DIR] [--mnt DIR]
+                        [--boothelpers URL] [--esp DIR [--disk NAME]] [--sys DIR] [--proc DIR] [--dev DIR] [--efivars DIR] [--mnt DIR]
 
 Find this node's stormbootx boot stick and update it from stormcentral's signed
 release, with the medium's own rules (stormbootx #151). --update is used only
 when the stick names no `update =`; with neither, the stick's family's
 boothelper under --boothelpers (default http://stormcentral.g8.lo/api/v1/boothelpers).
---esp updates an ESP already mounted there.";
+--esp updates an ESP already mounted there; --disk names its stick's whole
+disk (under --dev and --sys), whose backup GPT header is moved to its end.";
 
 fn opts() -> Result<Opts, String> {
     let mut o = Opts {
@@ -188,6 +193,7 @@ fn opts() -> Result<Opts, String> {
         efivars: PathBuf::from("/sys/firmware/efi/efivars"),
         mnt: PathBuf::from("/run/stormbootx-stick/mnt"),
         esp: None,
+        disk: None,
         update: None,
         boothelpers: BOOTHELPERS.to_string(),
         mac: None,
@@ -204,6 +210,7 @@ fn opts() -> Result<Opts, String> {
             "--efivars" => o.efivars = val()?.into(),
             "--mnt" => o.mnt = val()?.into(),
             "--esp" => o.esp = Some(val()?.into()),
+            "--disk" => o.disk = Some(val()?),
             "--update" => o.update = Some(val()?),
             "--boothelpers" => o.boothelpers = val()?.trim_end_matches('/').to_string(),
             "--mac" => o.mac = Some(val()?.to_ascii_lowercase()),
@@ -249,15 +256,19 @@ fn run(o: &Opts, r: &mut Report) -> Result<(), String> {
     if let Some(esp) = &o.esp {
         r.stick = esp.display().to_string();
         r.say("find", format!("the ESP at {} (--esp)", esp.display()));
+        if let Some(disk) = &o.disk {
+            gpt_to_end(o, disk, esp, r);
+        }
         return update(o, esp, r);
     }
     let found = find(o, r)?;
-    let Some(part) = found else {
+    let Some((part, disk)) = found else {
         r.outcome = "no-stick";
         r.say("done", "no stormbootx stick on this node; nothing to do");
         return Ok(());
     };
     r.stick = part.display().to_string();
+    gpt_to_end(o, &disk, &part, r);
     let mnt = &o.mnt;
     let flags = if o.dry_run { MS_RDONLY } else { 0 } | MS_NOSUID | MS_NODEV | MS_NOEXEC;
     mount_vfat(&part, mnt, flags).map_err(|e| format!("mounting {} at {}: {e}", part.display(), mnt.display()))?;
@@ -269,11 +280,90 @@ fn run(o: &Opts, r: &mut Report) -> Result<(), String> {
     result
 }
 
+// --------------------------------------------------------------------- gpt
+
+/// The stick's backup GPT at the stick's end (#179). The disk image is
+/// written raw onto a bigger stick, so its backup header sits at the image's
+/// end and the kernel says `Alternate GPT header not at the end of the disk`
+/// on every boot. Moved before the ESP is mounted, nothing else of the disk
+/// open; the partitions do not change. Never fails the update: a GPT this
+/// does not understand is reported and left as it is.
+fn gpt_to_end(o: &Opts, name: &str, part: &Path, r: &mut Report) {
+    if part == o.dev.join(name) {
+        return; // a FAT on the whole disk: no GPT.
+    }
+    let sysd = o.sys.join("block").join(name);
+    let num = |rel: &str| read_trim(&sysd.join(rel)).and_then(|s| s.parse::<u64>().ok());
+    let block = num("queue/logical_block_size").unwrap_or(512);
+    let Some(blocks) = num("size").map(|s| s * 512 / block).filter(|&b| b > 2) else {
+        r.say("gpt", format!("{name}: its size is not readable; left as it is"));
+        return;
+    };
+    match gpt_fix(&o.dev.join(name), block, blocks - 1, o.dry_run) {
+        Ok(None) => r.say("gpt", format!("{name}: the backup GPT header is at the stick's end")),
+        Ok(Some(p)) if o.dry_run => r.say(
+            "gpt",
+            format!("{name}: would move the backup GPT header from LBA {} to {}, the stick's end", p.old_backup, p.last_lba),
+        ),
+        Ok(Some(p)) => r.say(
+            "gpt",
+            format!("{name}: moved the backup GPT header from LBA {} to {}, the stick's end", p.old_backup, p.last_lba),
+        ),
+        Err(e) => r.say("gpt", format!("{name}: left as it is: {e}")),
+    }
+}
+
+fn read_blocks(f: &mut fs::File, block: u64, lba: u64, n: u64) -> Result<Vec<u8>, String> {
+    let mut b = vec![0u8; (block * n) as usize];
+    f.seek(SeekFrom::Start(lba * block)).and_then(|_| f.read_exact(&mut b)).map_err(|e| format!("reading LBA {lba}: {e}"))?;
+    Ok(b)
+}
+
+fn write_blocks(f: &mut fs::File, block: u64, lba: u64, b: &[u8]) -> Result<(), String> {
+    f.seek(SeekFrom::Start(lba * block))
+        .and_then(|_| f.write_all(b))
+        .and_then(|_| f.sync_all())
+        .map_err(|e| format!("writing LBA {lba}: {e}"))
+}
+
+/// `gptfix`'s order: the backup's entries and header at the end, each
+/// flushed, then the primary, then the protective MBR. Cut short, the old
+/// primary still names the old backup, which is whole.
+fn gpt_fix(dev: &Path, block: u64, last: u64, dry_run: bool) -> Result<Option<gptfix::Plan>, String> {
+    let mut f = fs::OpenOptions::new()
+        .read(true)
+        .write(!dry_run)
+        .open(dev)
+        .map_err(|e| format!("{}: {e}", dev.display()))?;
+    let mut hdr = read_blocks(&mut f, block, 1, 1)?;
+    let Some(p) = gptfix::plan(&hdr, block, last).map_err(|e| e.describe().to_string())? else {
+        return Ok(None);
+    };
+    let entries = read_blocks(&mut f, block, p.entries_lba, p.entry_blocks)?;
+    if !gptfix::entries_ok(&hdr, &entries) {
+        return Err(gptfix::Refusal::BadEntries.describe().to_string());
+    }
+    if dry_run {
+        return Ok(Some(p));
+    }
+    gptfix::primary(&mut hdr, &p);
+    let mut backup = hdr.clone();
+    gptfix::backup(&mut backup, &p);
+    write_blocks(&mut f, block, p.new_entries_lba, &entries)?;
+    write_blocks(&mut f, block, p.last_lba, &backup)?;
+    write_blocks(&mut f, block, 1, &hdr)?;
+    let mut mbr = read_blocks(&mut f, block, 0, 1)?;
+    if gptfix::pmbr(&mut mbr, last) {
+        write_blocks(&mut f, block, 0, &mbr)?;
+    }
+    Ok(Some(p))
+}
+
 // -------------------------------------------------------------------- find
 
 /// The one stick, or `None`. More than one is refused: a node boots from one,
 /// and which is not something to guess.
-fn find(o: &Opts, r: &mut Report) -> Result<Option<PathBuf>, String> {
+fn find(o: &Opts, r: &mut Report) -> Result<Option<(PathBuf, String)>, String> {
     let mounted = mounted_devs(&o.proc_);
     let block = o.sys.join("block");
     let mut names: Vec<String> = fs::read_dir(&block)
@@ -282,7 +372,7 @@ fn find(o: &Opts, r: &mut Report) -> Result<Option<PathBuf>, String> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    let mut found: Vec<PathBuf> = Vec::new();
+    let mut found: Vec<(PathBuf, String)> = Vec::new();
     for name in names {
         if ["loop", "ram", "zram", "dm-", "md", "nbd", "ublk", "sr", "fd", "zd", "rbd"]
             .iter()
@@ -311,7 +401,7 @@ fn find(o: &Opts, r: &mut Report) -> Result<Option<PathBuf>, String> {
             match has_markers(&dev, &o.mnt) {
                 Ok(true) => {
                     r.say("find", format!("{pname}: a stormbootx stick ({} and stormboot/)", manifest::BOOTLOADER));
-                    found.push(dev);
+                    found.push((dev, name.clone()));
                 }
                 Ok(false) => r.say("find", format!("{pname}: no stormbootx ESP")),
                 Err(e) => r.say("find", format!("{pname}: not read: {e}")),
