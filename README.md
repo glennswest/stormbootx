@@ -1602,7 +1602,7 @@ ISO this way under OVMF, with a decoy ESP mapped before the CD. `old` is
 EdkShellBinPkg's `Shell_Full.efi` from edk2-stable201811, fetched and checked
 against its pinned SHA-256.
 
-The one-medium rule uses `exit /b` after the first agent returns (#263).
+The one-medium rule uses `goto done` after the first agent returns (#263).
 The script does not keep a shell variable: the X9's AMI Shell preserved the
 old `stormbootx_started=yes` guard across power cycles, so the old script
 could skip every medium. A signed self-update includes `startup.nsh` and

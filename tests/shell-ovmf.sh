@@ -168,7 +168,7 @@ if [[ -n "${START_ONLY_BANNER:-}" ]]; then
     done
     kill "$qemu" 2>/dev/null || true; wait "$qemu" 2>/dev/null || true
 elif [[ -n "${SECOND_CD:-}" ]]; then
-    # The first agent's return line ends the wait: exit /b must prevent a
+    # The first agent's return line ends the wait: goto done must prevent a
     # second medium from starting after it.
     qemu-system-x86_64 "${qargs[@]}" \
         -drive if=none,id=cd2,media=cdrom,format=raw,readonly=on,file="$ISO" \
