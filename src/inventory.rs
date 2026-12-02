@@ -90,7 +90,8 @@ pub struct Disk {
     pub removable: bool,
     /// The disk stormbootx itself was loaded from.
     pub medium: bool,
-    /// `nvme`, `sata`, `ata`, `scsi`, `usb`, `virtio`, `sd`, `ufs` (#167).
+    /// `nvme`, `sata`, `ata`, `scsi`, `usb`, `virtio`, `sd`, `ufs` (#167),
+    /// `ramdisk` (a UEFI HTTP boot's downloaded image, #182).
     pub bus: Option<&'static str>,
     pub id: DriveId,
     /// What is on it: `gpt`, `mbr`, `none` (blank at LBA 0 and 1), or

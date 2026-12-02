@@ -679,7 +679,15 @@ fn identify(h: uefi_raw::Handle, path: Option<&str>, buf: &mut PageBuf) -> (Opti
     }
     let path = path.unwrap_or("");
     if bus.is_none() {
-        bus = if path.contains("NVMe(") {
+        // A UEFI HTTP boot's RAM disk (#182) hangs under the NIC's device
+        // path, so the PCI vendor below would call it virtio (or the NIC's
+        // bus): its own node says what it is (config::boot_from_ram_disk).
+        bus = if ["RamDisk(", "VirtualDisk(", "VirtualCD(", "PersistentVirtualDisk(", "PersistentVirtualCD("]
+            .iter()
+            .any(|n| path.contains(n))
+        {
+            Some("ramdisk")
+        } else if path.contains("NVMe(") {
             Some("nvme")
         } else if path.contains("Sata(") {
             Some("sata")

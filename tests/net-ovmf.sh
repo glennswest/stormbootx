@@ -1857,6 +1857,7 @@ for _ in $(seq 50); do [[ -s "$W/http.port" ]] && break; sleep 0.1; done
 HTTP_PORT=$(cat "$W/http.port" 2>/dev/null) || die "the HTTP boot stub did not start"
 BOOT_HTTP=iso BOOT_CONF="update = http://10.0.2.2:$PORT/api/v1/boothelpers/stormbootx-test" \
 boot httpboot "$host_cpu" "" ok good \
+    ": ramdisk " \
     "stub:http: \"GET /httpboot.iso" \
     "NVMe/TCP boot extension" \
     "media       : a RAM disk (UEFI HTTP boot): the downloaded image, gone at reset" \
@@ -1870,6 +1871,7 @@ boot httpboot "$host_cpu" "" ok good \
 # this layout from a stick. Not run: that Dell's HTTP boot.
 BOOT_HTTP=img \
 boot httpimg "$host_cpu" "" ok good \
+    ": ramdisk " \
     "stub:http: \"GET /httpimg.img" \
     "media       : a RAM disk (UEFI HTTP boot): the downloaded image, gone at reset" \
     "blockio     : 96 MiB read in all" \

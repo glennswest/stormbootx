@@ -342,7 +342,8 @@ stick dryrun 0 --dry-run --esp "$X" -- "decide : update: v0.20.0 -> v$VERSION-te
 
 # --- find: a machine of image files. sda fixed; sdb removable with a slab
 # at its partition; sdc on USB and mounted; sdd removable and held by dm-0;
-# sde removable and clean, the one candidate.
+# sde removable and clean, the one candidate; sdf an empty virtual drive
+# (size 0, #178).
 M="$T/machine"
 mkdir -p "$M/sys/block" "$M/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/block" "$M/dev" "$M/proc/self"
 disk() {  # NAME MAJ:MIN REMOVABLE [usb]
@@ -362,6 +363,8 @@ disk sdc 8:32 0 usb
 disk sdd 8:48 1
 mkdir -p "$M/sys/block/sdd/holders/dm-0"
 disk sde 8:64 1
+disk sdf 8:80 1 usb
+echo 0 > "$M/sys/block/sdf/size"
 printf '22 1 8:33 / /stuck rw - vfat /dev/sdc1 rw\n29 1 253:0 / / rw - xfs /dev/ublkb0 rw\n' > "$M/proc/self/mountinfo"
 stick find 0 --sys "$M/sys" --proc "$M/proc" --dev "$M/dev" --mnt "$T/mnt" -- \
     "find   : sda: not removable or USB; not a stick" \
@@ -369,6 +372,7 @@ stick find 0 --sys "$M/sys" --proc "$M/proc" --dev "$M/dev" --mnt "$T/mnt" -- \
     "find   : sdc: refused: sdc1 (8:33) is mounted" \
     "find   : sdd: refused: something holds it" \
     "find   : sde1: not read: mount" \
+    "find   : sdf: no medium; not a stick" "not:sdf: refused" \
     "no stormbootx stick on this node; nothing to do" 'json:"outcome":"no-stick"'
 
 # --- gpt (#179): the 66 MiB disk image dd'd onto a bigger stick, its backup

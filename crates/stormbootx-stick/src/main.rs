@@ -73,6 +73,8 @@ const LOCAL_CONF: &str = "stormboot/local.conf";
 const LOCAL_CONF_NEW: &str = "stormboot/local.conf.new";
 const LOCAL_CONF_PREV: &str = "stormboot/local.conf.prev";
 const DRIVERS: &str = "stormboot/drivers";
+/// Linux's `ENOMEDIUM`: a drive with nothing in it (#178).
+const ENOMEDIUM: i32 = 123;
 /// stormblock's slab header magic (stormblock `drive/slab.rs`).
 const SLAB_MAGIC: &[u8; 8] = b"STRMSLAB";
 /// #76's vendor GUID, under which the medium keeps `StormBootMinSerial`.
@@ -385,6 +387,15 @@ fn find(o: &Opts, r: &mut Report) -> Result<Option<(PathBuf, String)>, String> {
         let usb = fs::read_link(&d).map(|l| l.to_string_lossy().contains("/usb")).unwrap_or(false);
         if !removable && !usb {
             r.say("find", format!("{name}: not removable or USB; not a stick"));
+            continue;
+        }
+        // An empty drive (a BMC's virtual media with nothing inserted, a
+        // card reader) is no stick, and nothing to refuse (#178): its size
+        // reads 0, or opening it says ENOMEDIUM.
+        let empty = read_trim(&d.join("size")).as_deref() == Some("0")
+            || fs::File::open(o.dev.join(&name)).is_err_and(|e| e.raw_os_error() == Some(ENOMEDIUM));
+        if empty {
+            r.say("find", format!("{name}: no medium; not a stick"));
             continue;
         }
         let parts = partitions(&d, &name);
