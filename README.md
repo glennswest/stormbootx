@@ -307,7 +307,9 @@ at it until one record write does, and the launcher is never touched. A
    verifies, write it and restart into it (*Self-update*). One `update :`
    line either way.
 5. **Where and which.** `config::resolve` gives the portal from the conf,
-   falling back to compiled defaults. Unless the conf says `claim = no`, it
+   falling back to compiled defaults. Unless the conf says `claim = no`, a
+   DHCP reservation may replace it with this machine's own forge (#271,
+   *A machine's own forge*). Then it
    first finds the engine (`/api/v1/health`) on its plain boot port, else on
    `api_port`, and uses that port for the whole boot (#183, *Ports*), printed
    as `engine : reached <addr>:<port> (the boot port)` or `(api_port)`. Then
@@ -1664,7 +1666,7 @@ the console and the log. Its outbound connections:
 
 | To | Default | Set by |
 |---|---|---|
-| engine, boot verbs (health, intent read, claim) | `<portal>:9089`, HTTP/1.1; else `<portal>:9090` when that gives no health answer within 15 s of a lease (#183) | `boot_port`, `api_port` |
+| engine, boot verbs (health, intent read, claim) | `<portal>:9089` (the portal: DHCP option 17's `stormboot://`, else the medium's, #271), HTTP/1.1; else `<portal>:9090` when that gives no health answer within 15 s of a lease (#183) | `boot_port`, `api_port` |
 | DNS server (PTR of its own address, #23) | option 6 of its DHCP lease, TCP 53 | DHCP, else `dns` |
 | DNS server (A record of the NTP server, when it is named, #77) | the same server, UDP 53 | DHCP, else `dns` |
 | NTP server (one SNTP exchange, #77) | DHCP option 42, else `pool.ntp.org`, UDP 123 | DHCP, else `ntp` |
@@ -1673,6 +1675,29 @@ the console and the log. Its outbound connections:
 | the stormcast group (the boot's log, #162) | `239.255.42.1:5514`, UDP, TTL 4, on every NIC with a lease | `syslog = off` stops it |
 | the engine's host record (a command, #167, stormblock#494) | the port health answered on, `GET …/command`, `POST …/command/done` | `boot_port`, `api_port` |
 | a syslog collector (the boot's log, #162) | none; the goldens name `stormcentral.g8.lo:5514`, UDP, its host looked up over UDP 53 | `syslog`, else `install-config.yaml`'s `syslog:` |
+
+**A machine's own forge** (#271, stormcentral#1452). A DHCP reservation
+can move one machine to another forge without touching the medium: option
+17 (root path) `stormboot://a.b.c.d` on any of its leases makes that address
+the engine and the NVMe/TCP portal for the whole boot, on the medium's
+ports. With no such option the medium's `portal =` is used, so the default
+forge stays the default, and clearing the reservation's root path is the
+way back. On microdns it is the reservation's `root_path`. Before the
+choice, every NIC with link gets up to 3 s to lease. The console says which:
+
+```
+portal      : 192.168.31.203 (DHCP option 17 on nic 1: stormboot://192.168.31.203; the medium names 192.168.31.202)
+portal      : 192.168.31.203:4420 takes NVMe/TCP connections
+portal      : 192.168.31.202 (the medium's; no stormboot:// root path in 2 lease(s))
+```
+
+A choice that is made and cannot be used stops the boot with its reason and
+claims nothing, never falling back to the medium's forge: an unreadable
+value (a name, a port, a bad address), two NICs naming different forges,
+an engine that does not answer there, or an NVMe/TCP port there that takes
+no connection. Other root paths (`iscsi:` for iPXE) are ignored, and option
+66 is never read: microdns sends it pool-wide as the PXE TFTP server. A
+pinned medium (`claim = no`) reads none of it.
 
 The portal defaults to `192.168.31.202` (forge). Since stormblock v17.0.0 the
 engine API requires a token for everything except `POST

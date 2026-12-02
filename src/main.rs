@@ -382,7 +382,7 @@ fn run(pass: u32, ask: api::Claim) -> Result<(), Stop> {
         // Where to attach: the config file, else the compiled floor. Nothing
         // on the network is asked for this — the portal is an appliance
         // address, and the question worth asking is answered below.
-        let cfg = config::resolve(&DEFAULTS);
+        let mut cfg = config::resolve(&DEFAULTS);
         uefi::println!("target      : {}", cfg.source);
         if !cfg.fallback {
             uefi::println!("fallback    : none (a claim that finds nothing falls through to the local disk)");
@@ -418,9 +418,40 @@ fn run(pass: u32, ask: api::Claim) -> Result<(), Stop> {
             // That read also picks the port (#183): the boot port, else
             // `api_port`, for every request of this boot. The initramfs is told
             // which answered, since it claims from the same place.
-            ui::step(ui::Step::Engine, &format!("{a}.{b}.{c}.{d}"));
-            let registry::Engine { port: engine_port, host, version, iface } =
-                registry::find_engine(cfg.portal, cfg.boot_port, cfg.api_port);
+            //
+            // 3a. This machine's own forge (#271): a DHCP reservation may
+            //     name it in option 17 as `stormboot://a.b.c.d`, and then it
+            //     is the engine and the NVMe/TCP portal for the whole boot.
+            //     Without one, the medium's forge, the default. A choice that
+            //     is made and does not work stops here: never a claim from
+            //     the medium's forge instead.
+            let medium_portal = cfg.portal;
+            let engine = match choose_portal(&mut cfg) {
+                Err(why) => {
+                    ui::fail(ui::Step::Engine, &why);
+                    return Err(Stop::Failed(why));
+                }
+                Ok(Portal::NoLease(e)) => {
+                    ui::step(ui::Step::Engine, &format!("{a}.{b}.{c}.{d}"));
+                    registry::Engine {
+                        port: cfg.api_port,
+                        host: format!("{a}.{b}.{c}.{d}:{}", cfg.api_port),
+                        version: Err(e),
+                        iface: None,
+                    }
+                }
+                Ok(how) => {
+                    let explicit = how == Portal::Dhcp;
+                    let [a, b, c, d] = cfg.portal;
+                    ui::step(ui::Step::Engine, &format!("{a}.{b}.{c}.{d}"));
+                    let e = registry::find_engine(cfg.portal, cfg.boot_port, cfg.api_port);
+                    if explicit {
+                        check_chosen_portal(&cfg, medium_portal, &e.version)?;
+                    }
+                    e
+                }
+            };
+            let registry::Engine { port: engine_port, host, version, iface } = engine;
             if version.is_ok() {
                 handoff::set_engine(&host);
             }
@@ -1040,6 +1071,128 @@ fn run(pass: u32, ask: api::Claim) -> Result<(), Stop> {
     netlog::flush();
     blockio::boot_attached(handle, esp_reader)?;
     Err(Stop::Failed(String::from("the attached image did not boot; nothing to chain-load")))
+}
+
+/// How the portal was chosen (#271).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Portal {
+    /// The medium's `portal =`: no lease named another.
+    Medium,
+    /// A DHCP reservation's `stormboot://` (option 17): explicit.
+    Dhcp,
+    /// No lease came: nothing to read, and the engine is not asked (it would
+    /// wait for the same lease again). The error is `lease_within`'s.
+    NoLease(String),
+}
+
+/// How long a lease is waited for before the portal is chosen: the engine
+/// read's own budget, which this wait now spends (#271).
+const PORTAL_LEASE_SECS: u32 = 30;
+/// How long more for every NIC with link to lease too (#271).
+const PORTAL_SETTLE_SECS: u32 = 3;
+
+fn dotted([a, b, c, d]: [u8; 4]) -> String {
+    format!("{a}.{b}.{c}.{d}")
+}
+
+/// Choose this boot's engine and NVMe/TCP portal (#271, stormcentral#1452):
+/// a DHCP reservation's option 17, `stormboot://a.b.c.d`, else the medium's
+/// `portal =`. Every leased NIC is read, after a short wait for every NIC
+/// with link to lease. `Err` is a choice that was made and cannot be used
+/// (unreadable, or two NICs naming different forges): the caller claims
+/// nothing, from either forge.
+fn choose_portal(cfg: &mut config::Config) -> Result<Portal, String> {
+    let medium = dotted(cfg.portal);
+    if let Err(e) = net::lease_within(PORTAL_LEASE_SECS) {
+        uefi::println!("portal      : {medium} (the medium's; no lease to read a reservation's forge from)");
+        return Ok(Portal::NoLease(e));
+    }
+    let waited = net::settle_leases(PORTAL_SETTLE_SECS);
+    let replies = net::lease_replies();
+    let raw = |nic: usize| -> String {
+        replies
+            .iter()
+            .find(|(i, _)| *i == nic)
+            .and_then(|(_, r)| dnsname::dhcp_option(r, dnsname::OPT_ROOT_PATH))
+            .map(|o| o.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '?' }).collect())
+            .unwrap_or_default()
+    };
+    let found: Vec<(usize, dnsname::RootPath)> = replies
+        .iter()
+        .map(|(i, r)| (*i, dnsname::root_path(dnsname::dhcp_option(r, dnsname::OPT_ROOT_PATH))))
+        .collect();
+    let settle = if waited > 0 { format!(", {waited} s for every NIC with link to lease") } else { String::new() };
+    match dnsname::choose_portal(&found) {
+        dnsname::PortalChoice::Medium => {
+            uefi::println!(
+                "portal      : {medium} (the medium's; no {} root path in {} lease(s){settle})",
+                dnsname::PORTAL_SCHEME,
+                replies.len()
+            );
+            Ok(Portal::Medium)
+        }
+        dnsname::PortalChoice::Dhcp { addr, nic } => {
+            uefi::println!(
+                "portal      : {} (DHCP option 17 on nic {nic}: {}; the medium names {medium}{settle})",
+                dotted(addr),
+                raw(nic)
+            );
+            cfg.portal = addr;
+            cfg.source = format!("{}; portal from DHCP option 17 on nic {nic}", cfg.source);
+            Ok(Portal::Dhcp)
+        }
+        dnsname::PortalChoice::Conflict { a: (na, a), b: (nb, b) } => Err(format!(
+            "DHCP option 17 names two forges, {} on nic {na} and {} on nic {nb}: \
+             nothing claimed from either, nor from the medium's {medium}",
+            dotted(a),
+            dotted(b)
+        )),
+        dnsname::PortalChoice::Bad { nic } => Err(format!(
+            "DHCP option 17 on nic {nic} is `{}`, not {}<IPv4 address>: \
+             nothing claimed, not even from the medium's {medium}",
+            raw(nic),
+            dnsname::PORTAL_SCHEME
+        )),
+    }
+}
+
+/// A forge a reservation chose must serve both halves of the boot (#271):
+/// its engine answered, and its NVMe/TCP port takes a connection. Either
+/// failing stops the boot before a claim, which would mint a clone nothing
+/// can attach; the medium's forge is never asked instead.
+fn check_chosen_portal(
+    cfg: &config::Config,
+    medium: [u8; 4],
+    version: &Result<String, String>,
+) -> Result<(), Stop> {
+    let chosen = dotted(cfg.portal);
+    if let Err(e) = version {
+        let why = format!(
+            "the forge this machine's DHCP reservation names, {chosen}, did not answer ({e}): \
+             nothing claimed, not even from the medium's {}",
+            dotted(medium)
+        );
+        ui::fail(ui::Step::Engine, &why);
+        return Err(Stop::Failed(why));
+    }
+    match net::TcpSocket::connect_within(cfg.portal, cfg.port, 10) {
+        Ok(sock) => {
+            drop(sock);
+            uefi::println!("portal      : {chosen}:{} takes NVMe/TCP connections", cfg.port);
+            Ok(())
+        }
+        Err(e) => {
+            let why = format!(
+                "the forge this machine's DHCP reservation names, {chosen}, answered as an engine \
+                 but its NVMe/TCP port {} took no connection ({e}): nothing claimed, not even \
+                 from the medium's {}",
+                cfg.port,
+                dotted(medium)
+            );
+            ui::fail(ui::Step::Engine, &why);
+            Err(Stop::Failed(why))
+        }
+    }
 }
 
 /// The machine's DNS name from the network it booted on (#23): DHCP option 12

@@ -132,6 +132,8 @@ PLAIN_PID=""
 NTP_PID=""
 SYSLOG_PID=""
 HTTP_PID=""
+F1_PID=""
+F1NVME_PID=""
 cleanup() {
     [[ -n "$HTTP_PID" ]] && kill "$HTTP_PID" 2>/dev/null
     [[ -n "$STUB_PID" ]] && kill "$STUB_PID" 2>/dev/null
@@ -142,6 +144,8 @@ cleanup() {
     [[ -n "$NVME_PID" ]] && kill "$NVME_PID" 2>/dev/null
     [[ -n "$BLANK_PID" ]] && kill "$BLANK_PID" 2>/dev/null
     [[ -n "$PLAIN_PID" ]] && kill "$PLAIN_PID" 2>/dev/null
+    [[ -n "$F1_PID" ]] && kill "$F1_PID" 2>/dev/null
+    [[ -n "$F1NVME_PID" ]] && kill "$F1NVME_PID" 2>/dev/null
     rm -rf "$W"
 }
 trap cleanup EXIT
@@ -153,6 +157,8 @@ log = open(sys.argv[1], "a", buffering=1)
 W = os.path.dirname(sys.argv[1])
 # A second stub, the engine's boot port (#183), marks what it saw.
 TAG = sys.argv[3] + ": " if len(sys.argv) > 3 else ""
+# The address a claim attaches (#271: forge1's stub answers its own, 10.0.2.50).
+TRADDR = open(W + "/traddr").read().strip() if os.path.exists(W + "/traddr") else "10.0.2.2"
 class H(http.server.BaseHTTPRequestHandler):
     def reply(self, code, body):
         data = json.dumps(body).encode()
@@ -255,7 +261,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 return
             port = int(open(W + "/nvme.port").read())
             self.reply(201, {
-                "attach": {"addresses": [{"traddr": "10.0.2.2", "trsvcid": str(port)}],
+                "attach": {"addresses": [{"traddr": TRADDR, "trsvcid": str(port)}],
                            "nqn": "nqn.2026-09.lo.stub:release", "nsid": 1},
                 "claimed_from": {"synonym": "boothost/maint"}, "image": "maint", "intent": "maint",
                 "host": {"aliases": ["52:54:00:12:34:56"], "claimed_as": "default",
@@ -280,7 +286,7 @@ class H(http.server.BaseHTTPRequestHandler):
             port = int(open(W + "/nvme.port").read())
             name = "mac-525400123456" if new else "stubhost"
             self.reply(200, {
-                "attach": {"addresses": [{"traddr": "10.0.2.2", "trsvcid": str(port)}],
+                "attach": {"addresses": [{"traddr": TRADDR, "trsvcid": str(port)}],
                            "nqn": "nqn.2026-09.lo.stub:release", "nsid": 1},
                 "host": {"aliases": ["52:54:00:12:34:56"] if new else [], "claimed_as": "default",
                          "mac": "52:54:00:12:34:56", "name": name, "new": new, "provisional": new},
@@ -457,6 +463,29 @@ PLAIN_PID=$!
 for _ in $(seq 100); do [[ -s "$W/plain.port" ]] && break; sleep 0.1; done
 PLAIN_PORT=$(cat "$W/plain.port" 2>/dev/null) || die "the no-pallet NVMe/TCP stub did not start"
 say "no-pallet NVMe/TCP stub on 127.0.0.1:$PLAIN_PORT"
+
+# #271: a second forge, `forge1`, at 10.0.2.50 from the guest: its own
+# engine stub (log $W/f1/stub.log, lines `forge1: …`) and its own NVMe/TCP
+# stub (the same image; its reads logged in the same file). 10.0.2.50 exists
+# only as slirp forwards (F1_FWD) of the medium's api_port and NVMe port to
+# them, one tests/tcp-relay.py per connection, so a boot that attaches there
+# reached the forge its DHCP reservation named. Its claim answers 10.0.2.50
+# and the medium's NVMe port, as forge1 would with forge's ports.
+mkdir -p "$W/f1"
+python3 "$W/nvme.py" "$W/disk4k.img" "$W/f1/nvme.host.port" &
+F1NVME_PID=$!
+for _ in $(seq 100); do [[ -s "$W/f1/nvme.host.port" ]] && break; sleep 0.1; done
+F1_NVME_PORT=$(cat "$W/f1/nvme.host.port" 2>/dev/null) || die "forge1's NVMe/TCP stub did not start"
+printf '%s' "$NVME_PORT" > "$W/f1/nvme.port"
+printf '10.0.2.50' > "$W/f1/traddr"
+: > "$W/f1/claim.ok"
+python3 "$W/stub.py" "$W/f1/stub.log" "$W/f1/stub.port" forge1 &
+F1_PID=$!
+for _ in $(seq 50); do [[ -s "$W/f1/stub.port" ]] && break; sleep 0.1; done
+F1_PORT=$(cat "$W/f1/stub.port" 2>/dev/null) || die "forge1's stub engine did not start"
+F1_FWD=",guestfwd=tcp:10.0.2.50:$PORT-cmd:python3 $ROOT/tests/tcp-relay.py 127.0.0.1 $F1_PORT"
+F1_FWD+=",guestfwd=tcp:10.0.2.50:$NVME_PORT-cmd:python3 $ROOT/tests/tcp-relay.py 127.0.0.1 $F1_NVME_PORT"
+say "forge1 (#271): engine stub 127.0.0.1:$F1_PORT, NVMe/TCP stub 127.0.0.1:$F1_NVME_PORT, both 10.0.2.50 from the guest"
 
 # The shipped boot's local drives (#167), for the inventory: an NVMe disk
 # whose GPT holds an ESP (`\EFI\BOOT` and `\EFI\ubuntu`, no bootloader, so
@@ -692,6 +721,13 @@ BOOT_BAND=
 # there and nothing answers its ARP, so a SYN to the engine never leaves (the
 # wrong wire: no answer, no reset; `restrict=on` would reset).
 BOOT_DEADNICS=
+# BOOT_ROOTPATH (#271): a second NIC (nic 1, 52:54:00:12:34:57), a UDP
+# socket to tests/dhcp-peer.py, which leases it 10.9.0.10 with this text as
+# DHCP option 17 (`none`: no option 17), the reservation microdns would send;
+# TCP on it is dropped, so connections go on over slirp. BOOT_FORGE1=1 adds
+# forge1's forwards (F1_FWD) to slirp: 10.0.2.50 exists.
+BOOT_ROOTPATH=
+BOOT_FORGE1=
 # BOOT_FRESH=1 (#262): the fresh install's drives (`fresh_drives`) beside
 # the CD.
 BOOT_FRESH=
@@ -742,6 +778,21 @@ boot() {
                  -drive if=none,id=cd0,media=cdrom,format=raw,readonly=on,file="$iso"
                  -device scsi-cd,drive=cd0,bus=cdscsi.0,bootindex=1)
     [[ $BOOT_NET == dead ]] && net=(-netdev hubport,id=n0,hubid=7)
+    [[ -n $BOOT_FORGE1 ]] && net=(-netdev "user,id=n0$F1_FWD")
+    local peer=() peerpid=
+    if [[ -n $BOOT_ROOTPATH ]]; then
+        local gp pp rp=()
+        read -r gp pp < <(python3 -c 'import socket
+a=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); a.bind(("127.0.0.1",0))
+b=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); b.bind(("127.0.0.1",0))
+print(a.getsockname()[1], b.getsockname()[1])')
+        [[ $BOOT_ROOTPATH == none ]] || rp=(--root-path "$BOOT_ROOTPATH")
+        : > "$W/peer.log"
+        python3 "$ROOT/tests/dhcp-peer.py" "$gp" "$pp" "$W/peer.log" "${rp[@]}" &
+        peerpid=$!
+        peer=(-netdev "dgram,id=r0,local.type=inet,local.host=127.0.0.1,local.port=$gp,remote.type=inet,remote.host=127.0.0.1,remote.port=$pp"
+              -device virtio-net-pci,netdev=r0,mac=52:54:00:12:34:57,romfile=)
+    fi
     if [[ -n $BOOT_PXE ]]; then
         mkdir -p "$W/tftp" && cp "$PAYLOAD" "$W/tftp/payload.efi"
         net=(-netdev user,id=n0,tftp="$W/tftp",bootfile=payload.efi)
@@ -781,7 +832,7 @@ boot() {
         -fw_cfg name=opt/org.tianocore/IPv6Support,string=no \
         "${dead[@]}" "${net[@]}" -device "${BOOT_NIC:-virtio-net-pci},netdev=n0$([[ -n $BOOT_NIC_ROM ]] || echo ,romfile=)$nicopt${BOOT_NICDEV:+,$BOOT_NICDEV}" \
         -object filter-dump,id=fd0,netdev=n0,file="$W/$name.pcap" \
-        "${media[@]}" "${extra[@]}" \
+        "${peer[@]}" "${media[@]}" "${extra[@]}" \
         -debugcon file:"$W/$name.debug" -global isa-debugcon.iobase=0x402 \
         -monitor unix:"$W/$name.mon",server,nowait \
         -display none -serial file:"$log" -no-reboot &
@@ -881,6 +932,11 @@ print("band        : %s (%d of %d pixels in the bottom 8 rows of %dx%d)" % ("gre
     kill -0 "$qemu" 2>/dev/null || how="qemu exited by itself"
     (( t < LIMIT )) || how="ran the whole ${LIMIT}s"
     kill "$qemu" 2>/dev/null || true; wait "$qemu" 2>/dev/null || true
+    if [[ -n $peerpid ]]; then
+        kill "$peerpid" 2>/dev/null || true; wait "$peerpid" 2>/dev/null || true
+        say "[$name] the DHCP peer on nic 1 (#271):"
+        sed 's/^/  > /' "$W/peer.log"
+    fi
     say "[$name] $how after ${t}s"
     # The firmware's debug port is read too: an exception dump may go there.
     cat "$log" "$W/$name.debug" 2>/dev/null | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' > "$txt"
@@ -1291,6 +1347,99 @@ boot intentsplit "$host_cpu" "" 404 good \
     "not-stub:/STUB265TAG/claim" \
     "not:claim       : boothost/STUB265TAG" \
     "not:blockio     : published on handle"
+
+# #271: a machine's own forge, named by its DHCP reservation (option 17,
+# `stormboot://a.b.c.d`), stormcentral#1452's `forge=forge1`. Every boot here
+# has two NICs: slirp (nic 0, the engines) and a peer that leases nic 1 with
+# the reservation's root path. The medium is the same in each, its forge
+# 10.0.2.2 (`forge`), which answers every claim, so a boot that asked it
+# anything would show it.
+#
+# portal-forge1: the reservation names forge1 (10.0.2.50): its engine is
+# asked, its NVMe port checked, the clone claimed there and the image read
+# from its NVMe/TCP stub; forge is asked nothing.
+f1_lines() { wc -l < "$W/f1/stub.log" 2>/dev/null || echo 0; }
+f1_before=$(f1_lines)
+BOOT_ROOTPATH="stormboot://10.0.2.50" BOOT_FORGE1=1 BOOT_CONF="boot_port = off" BOOT_SYSLOG=off \
+boot portal-forge1 "$host_cpu" "" ok good \
+    "nic 1: leased 10.9.0.10/24 gw 10.9.0.1" \
+    "portal      : 10.0.2.50 (DHCP option 17 on nic 1: stormboot://10.0.2.50; the medium names 10.0.2.2" \
+    "engine      : reached 10.0.2.50:$PORT (api_port)" \
+    "portal      : 10.0.2.50:$NVME_PORT takes NVMe/TCP connections" \
+    "engine      : stormblock 19.4.0  (universal boot)" \
+    "claim       : boothost/default as 52:54:00:12:34:56 at 10.0.2.50:$PORT" \
+    "  portal    : 10.0.2.50:$NVME_PORT  nsid 1" \
+    "handoff     : StormBootEngine = 10.0.2.50:$PORT" \
+    "blockio     : 96 MiB read in all" \
+    "is there a TCP/IP stack in this firmware" \
+    "not:no network boot" \
+    "not-stub:GET /api/v1/health" \
+    "not-stub:/claim"
+if [[ -z "${NET_ONLY:-}" || "$NET_ONLY" == portal-forge1 ]]; then
+    say "[portal-forge1] forge1's log:"
+    tail -n +"$(( f1_before + 1 ))" "$W/f1/stub.log" | cut -c1-160 | sed 's/^/  > /'
+    tail -n +"$(( f1_before + 1 ))" "$W/f1/stub.log" | grep -qF "forge1: POST /api/v1/synonyms/boothost/default/claim" \
+        || die "[portal-forge1] forge1's engine saw no claim"
+    tail -n +"$(( f1_before + 1 ))" "$W/f1/stub.log" | grep -q "^nvme: [0-9]* reads in flight" \
+        || die "[portal-forge1] forge1's NVMe/TCP stub served no reads"
+    say "[portal-forge1] forge1 took the claim and served the reads; forge was asked nothing"
+fi
+
+# portal-default: the reservation's root path cleared (`forge=forge`, the
+# way back): the same medium, the default forge, and forge1 asked nothing.
+f1_before=$(f1_lines)
+BOOT_ROOTPATH=none BOOT_FORGE1=1 BOOT_CONF="boot_port = off" BOOT_SYSLOG=off \
+boot portal-default "$host_cpu" "" ok good \
+    "nic 1: leased 10.9.0.10/24 gw 10.9.0.1" \
+    "portal      : 10.0.2.2 (the medium's; no stormboot:// root path in 2 lease(s)" \
+    "claim       : boothost/default as 52:54:00:12:34:56 at 10.0.2.2:$PORT" \
+    "  portal    : 10.0.2.2:$NVME_PORT  nsid 1" \
+    "blockio     : 96 MiB read in all" \
+    "is there a TCP/IP stack in this firmware" \
+    "not:no network boot" \
+    "not:takes NVMe/TCP connections" \
+    "stub:POST /api/v1/synonyms/boothost/default/claim"
+if [[ -z "${NET_ONLY:-}" || "$NET_ONLY" == portal-default ]]; then
+    (( $(f1_lines) == f1_before )) || die "[portal-default] forge1 was asked something"
+    say "[portal-default] forge1 was asked nothing"
+fi
+# Two machines, one ISO: the two media are the same bytes.
+if [[ -s "$W/portal-forge1.iso" && -s "$W/portal-default.iso" ]]; then
+    cmp -s "$W/portal-forge1.iso" "$W/portal-default.iso" \
+        || die "[portal] the two boots' media differ: not one ISO into two stores"
+    say "[portal] one ISO ($(sha256sum < "$W/portal-forge1.iso" | cut -c1-16)…) booted into forge1 and into forge"
+fi
+
+# portal-iscsi: a root path of someone else's (iPXE's iSCSI) is not a
+# portal: the medium's forge.
+BOOT_ROOTPATH="iscsi:10.0.2.2::::iqn.2026-12.lo.test:disk" BOOT_CONF="boot_port = off" BOOT_SYSLOG=off \
+STOP_AT="engine      : stormblock 19.4.0" BOOT_SETTLE=1 \
+boot portal-iscsi "$host_cpu" "" ok good \
+    "portal      : 10.0.2.2 (the medium's; no stormboot:// root path in 2 lease(s)" \
+    "engine      : reached 10.0.2.2:$PORT (api_port)" \
+    "engine      : stormblock 19.4.0  (universal boot)"
+
+# portal-dead: the reservation names a forge that does not answer. Nothing
+# is claimed, from it or from forge.
+BOOT_ROOTPATH="stormboot://10.0.2.60" BOOT_CONF="boot_port = off" BOOT_SYSLOG=off \
+boot portal-dead "$host_cpu" "" ok good \
+    "portal      : 10.0.2.60 (DHCP option 17 on nic 1: stormboot://10.0.2.60; the medium names 10.0.2.2" \
+    "no network boot: the forge this machine's DHCP reservation names, 10.0.2.60, did not answer (" \
+    "nothing claimed, not even from the medium's 10.0.2.2" \
+    "not:claim       : boothost/" \
+    "not:blockio     : published on handle" \
+    "not-stub:GET /api/v1/health" \
+    "not-stub:/claim"
+
+# portal-name: a root path of ours that is no address (a name is not looked
+# up): refused before any engine is asked.
+BOOT_ROOTPATH="stormboot://forge1.g16.lo" BOOT_CONF="boot_port = off" BOOT_SYSLOG=off \
+boot portal-name "$host_cpu" "" ok good \
+    "no network boot: DHCP option 17 on nic 1 is \`stormboot://forge1.g16.lo\`, not stormboot://<IPv4 address>: nothing claimed, not even from the medium's 10.0.2.2" \
+    "not:engine      : reached" \
+    "not:claim       : boothost/" \
+    "not-stub:GET /api/v1/health" \
+    "not-stub:/claim"
 
 # #262: the fresh install. Five drives beside the boot CD: an NVMe disk with
 # a GPT (an ESP and a Linux partition carrying an XFS-like header at its

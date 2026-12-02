@@ -118,7 +118,8 @@ umask 077, another zone and (`unshare -r`) another uid. Nothing on a medium
 may come from the clock, a random number or the build user.
 
 `tests/ping-ovmf.sh STORMBOOTX.EFI` (#217) boots stormbootx on QEMU's UDP
-socket netdev with a Python peer on the other end. The peer serves DHCP
+socket netdev with a Python peer on the other end (`tests/dhcp-peer.py
+--tcp rst --ping`, shared with #271's boots). The peer serves DHCP
 (10.9.0.10), ARP and a RST to every SYN, and then pings the lease while
 stormbootx holds (`hold = forever`). Three of five echoes must be answered
 (smoltcp's `auto-icmp-echo-reply`). slirp never pings its guest.
@@ -189,6 +190,16 @@ tests attach the ISO as a `scsi-cd` on virtio-scsi with a bootindex, as
 shell-ovmf always has (it never stalled). It was not PEI: the console
 showed only its first 90 lines, which the debug port's PEI lines fill. A
 failing boot prints the debug port's tail too. Never `-cdrom` in a test.
+
+Its `portal-*` boots (#271) give the VM a second NIC, a UDP socket to
+`tests/dhcp-peer.py`, which leases it with option 17 (`BOOT_ROOTPATH`), and
+a second forge, `forge1`, at 10.0.2.50: its own engine and NVMe/TCP stubs,
+reached only through slirp `guestfwd … cmd:` forwards (`tests/tcp-relay.py`,
+one per connection; a `tcp:` target is one connection for the VM's life).
+`portal-forge1` must claim and read the image there with forge asked
+nothing; `portal-default` (no option 17) the reverse, from the same ISO
+bytes; `portal-iscsi` ignores another scheme; `portal-dead` and
+`portal-name` stop with `no network boot:` and nothing claimed anywhere.
 
 Its `intentsplit` boot (#265): the stub's MAC record says `auto` and has
 no image, the SMBIOS serial's (`BOOT_SERIAL`) says `local`; once the
@@ -388,7 +399,7 @@ kept for a later need; the test command sets it to keep the code honest.
 | `src/api.rs` | stormbootx's own API (#167): `/api/v1/status`, `/inventory`, `/log`, `POST /api/v1/command`; Ed25519 over `RELEASE_KEYS` and `command_key =`, the `StormBootCommandId` floor (NV); the engine's record (stormblock#494); the commands done at the boot's fixed points; the hold (`hold =`, `hold_retry =`), timed on `net::now_ms` with every engine read bounded by what is left (#238); a command is taken only once its floor is written and read back (#238) |
 | `src/command.rs` | the signed command's text, body and verbs (no `fec` verbs since #202/#203: the FEC is the driver's), and the API's HTTP parsing (core + alloc, host-tested) |
 | `src/smbios.rs` | the serials (Type 1 → 2 → 3, placeholders and shared chassis serials rejected), before any network exists; the MAC as the floor |
-| `src/net.rs` | the TCP/IP stack (#56): smoltcp on every NIC's SNP (opened exclusively, the open a guard that gives a NIC that fails to start back at once, #231), DHCP, `TcpSocket`, the TSC clock; its own ARP for the next hops (#168); the API's listening sockets, served from every poll (#167), whose answer gets the addresses from the poll and may not take the stack again (`net()` refuses during a poll, #231); `release` gives the NICs back on the fall-through |
+| `src/net.rs` | the TCP/IP stack (#56): smoltcp on every NIC's SNP (opened exclusively, the open a guard that gives a NIC that fails to start back at once, #231), DHCP, `TcpSocket`, the TSC clock; its own ARP for the next hops (#168); the API's listening sockets, served from every poll (#167), whose answer gets the addresses from the poll and may not take the stack again (`net()` refuses during a poll, #231); `release` gives the NICs back on the fall-through; `lease_replies` and `settle_leases` for #271's portal choice |
 | `src/profile.rs` | the `timing :` line (#168): a mark at the end of each step, durations on the TSC |
 | `src/snpwatch.rs` | which driver is under each SNP (named before the first call), and a `TPL_NOTIFY` timer that names an SNP call that has not returned (#88) |
 | `src/entropy.rs` | randomness for the ISN, DHCP xid and ports: firmware `EFI_RNG`, then RDSEED/RDRAND (RNDR on aarch64), then jitter through SHA-256; never fails |
@@ -413,7 +424,7 @@ kept for a later need; the test command sets it to keep the code honest.
 | `src/inventory.rs` | the firmware inventory with the claim (#4, #20, #167 `"v":2`): SMBIOS Type 0/1/2/4/17/38/42, ATA IDENTIFY, NVMe Identify, SCSI INQUIRY and VPD parsers, partition kinds, the JSON and its budget, the console lines (core-only, host-tested) |
 | `src/hardware.rs` | what the inventory is collected from: the stack's NICs, their drivers and MTU, PCI class 01 (connected first), BlockIO disks with `EFI_DISK_INFO`, NVMe pass-thru, `EFI_SCSI_IO` VPD and their GPT/MBR and ESP `\EFI`, the SMBIOS table; once, before anything is attached |
 | `src/registry.rs` | `find_engine`: the boot port (asked on every leased NIC, `connect_each`, #239), else `api_port`, for the whole boot (#183); read the intent; claim `boothost/<tag>`, or `boothost/default` by MAC, every claim naming the agent (#90); read the engine's version. The old sbregistry `/v1/clones/claim` path was removed (#17) |
-| `src/dnsname.rs` | the machine's DNS name (#23): DHCP options 12/15/6, PTR query and answer over DNS/TCP |
+| `src/dnsname.rs` | the machine's DNS name (#23): DHCP options 12/15/6, PTR query and answer over DNS/TCP; option 17's `stormboot://` portal and the choice across leases (#271) |
 | `src/universal.rs` | universal boot (#15): is the engine new enough, which MAC is the machine's, what host the reply named; which SMBIOS serial is a placeholder (#7, matches stormipmi) |
 | `src/esp.rs` | the attached ESP read without the firmware's FAT (#37): GPT, FAT12/16/32 at 512..4096-byte sectors; listings, reads at any position and lookups from a directory for `espfs.rs` (#42); `partitions`, every GPT entry, for the inventory (#167) |
 | `src/espboot.rs` | read `BOOTX64.EFI` through `esp.rs` and `LoadImage` it from the buffer, under the ESP's path |
@@ -540,6 +551,19 @@ These have each cost a debugging session. Do not "simplify" them away.
   own address** for **its own name**, over TCP to the DHCP-given server,
   and only when DHCP option 12 gave none. It never finds a portal, and a
   network with no names boots exactly as before.
+- **A machine's own forge is its DHCP reservation's, never a guess** (#271,
+  stormcentral#1452). Option 17 `stormboot://a.b.c.d` on any leased NIC is
+  the engine and NVMe/TCP portal for the whole boot; absent, the medium's
+  `portal =` (forge, the default). It is not discovery: it is the record
+  stormcentral writes for `forge=`, read from the lease the boot already has.
+  Only our scheme counts (an `iscsi:` root path is iPXE's), only an IPv4
+  address (a name is refused, not looked up), and option 66 is never read:
+  microdns sends it pool-wide as the PXE TFTP server. A choice that is made
+  and fails (unreadable, two NICs disagreeing, its engine silent, its NVMe
+  port shut) stops the boot with its reason: **never** a claim from the
+  medium's forge instead. Every NIC with link gets 3 s to lease before the
+  choice, so a reservation on the second NIC to lease is not missed. A
+  pinned medium (`claim = no`) reads none of it.
 - **A machine is its DNS name, and the name is the first label**
   (#23, stormblock#199: hosts are `server3`, `stormblock1`). It comes from
   the lease of **the interface that reached the engine**, not any NIC's, because
@@ -677,7 +701,7 @@ The work plan is docs/work-plan.md (not loaded by default: grep -n "^### " docs/
 
 ## Status
 
-v0.47.2 (#263: the EFI Shell fallback uses `goto done` after the first medium instead of a shell variable; the signed-update suite updates a real v0.35.0 stick and boots it through both OVMF shells with the stale guard: full suite PASS on ef46651; X9 proof pending). v0.47.1 was not promoted: the old Shell rejected `exit /b` in the two-media test.
+v0.48.0 (#271: a DHCP reservation's option 17 `stormboot://a.b.c.d` names a machine's own forge; the medium's is the default; a made choice that fails claims nothing; #275). v0.47.2 (#263: the EFI Shell fallback uses `goto done` after the first medium instead of a shell variable; the signed-update suite updates a real v0.35.0 stick and boots it through both OVMF shells with the stale guard: full suite PASS on ef46651; X9 proof pending). v0.47.1 was not promoted: the old Shell rejected `exit /b` in the two-media test.
 
 v0.47.0 (#172: the arm64 media carry stormnic-realtek v0.2.0, ec56f90, built for aarch64; build-nic-drivers.sh builds it for x86_64 too, out of the x86 media). v0.46.5 (#265: a claim that moves on to a name the intent was not read under reads its intent first; `local` there claims nothing). v0.46.4 (#263: `startup.nsh` writes its guard as a stored `no` too; #217: ICMP echo answered). v0.46.3 (#228, #227, #208: stormnic-virtio v0.2.2, stormnic-e1000e 976f0d5, stormnic-mlx4 v0.3.1, each a P0 driver fix). v0.46.2 (#263: `startup.nsh` says what it found on each fsN and resets its guard to `no`; stormbootx says why it returns, and waits 30 s before returning to an EFI Shell). v0.46.1 (#263: `startup.nsh` deletes its guard first; an AMI shell kept it across a reset). v0.46.0 (#262: the `fresh` intent wipes the drives the install takes, never its own media, before the installer). v0.45.5 (#236: a bootloader that is not stormuefi, on an image with no pallet, gets the firmware's console). v0.45.4 (#235: the console's `pci` opens root bridges GET_PROTOCOL; #234: `--pin` writes `claim = no`). v0.45.3 (#233: the self-update's chunked HTTP framing cannot be made to panic by a chunk size). v0.45.2 (#232: every NVMe/TCP PDU header checked before its body; a malformed target is an error, never a panic). v0.45.1 (#231: a NIC that fails to start is given back to the firmware at once; the API's status never takes the stack again). v0.45.0 (#229: the medium's bootloader is stormbootx-launch, never rewritten; a boot record write activates a payload, so no power loss leaves a medium without a bootloader; #241, #230). v0.44.0 (#220: the boot panel drawn with stormblock-screen-spec in the boot screen's look, its first frame left up at the handoff; #201: the nic-drivers golden retired). v0.43.0 (#219: the handoff's guard). v0.42.0 (#213: each start's console in `\stormboot\last.log`, a failed trial's in `trial.log`, both in the claim; #202: our drivers only, no FEC in stormbootx, the fw medium retired). v0.41.0 (#198: a stormdist release medium installs offline, `install_source =`; the rustnic media carry stormnic-igb 80c9ea5, #69, and stormnic-mlx4 f3d3bc2, #195). v0.40.0 (#70: the rustnic media carry stormnic-e1000e d0bc5ec; `prefer_media_drivers = e1000e`). v0.39.2 (#192: the rustnic media carry stormnic-ixgbe 4b4813d, jumbo frames). v0.39.1 (#189: a clean `local` with a disk that boots does not wait at `press c`). v0.39.0 (#186: `fec_pin = rs` on every golden, the FEC pin at boot; removed by #202). v0.38.1 (#186: the ConnectX scan starts at each root bridge's first bus). v0.38.0 (#185: `boot/<golden>-usb.img`, the GPT + FAT32 stick a Dell 14G boots). v0.37.0 (#131: `prefer_media_drivers = mlx5`, the `stormbootx-mlx5test` medium). v0.36.0 (#183: the engine's boot port, falling back to `api_port`; `StormBootEngine`). v0.35.1 (#180: `startup.nsh` starts one medium only; the last screen line names the build). v0.35.0 (#172: UEFI HTTP boot of the ISO, the arm64 USB stick and stick updater). v0.34.0 (#167: `maint` claims and boots the maintenance image, stormblock#497). v0.33.1 (#167: the intent's host is a name; laptop-ovmf boots the real command record). v0.33.0 (#167 phase 1: stormbootx's own API on port 9180 taking Ed25519-signed commands; the hold on a failed boot; goldens `hold = 120`). v0.32.0 (#167's inventory v2, #168's ARP priming and timing line, #99's parked cap9 in 50 ms). v0.29.0 (#151: stormbootx-stick; released, frozen until 2026-10-17, then the master promotes it). v0.28.2 was #130 (reproducible media); v0.28.0 was #144 (the boot panel); v0.27.0 was #148 (the self-update resolves its host); v0.26.0 was #145 (the fall-through starts the local disk itself); v0.25.0 was #128: #4, #10, #17, #25, #36, #42, #53, #67 and #138. **First complete NVMe/TCP attach on real hardware: 2026-09-05**
 (and the same day, the full chain: chain-load into stormuefi and a running

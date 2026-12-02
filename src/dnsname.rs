@@ -45,6 +45,106 @@ pub const OPT_NTP: u8 = 42;
 /// Interface MTU (#165): two bytes, big-endian (RFC 2132 §5.1).
 pub const OPT_MTU: u8 = 26;
 
+/// Root path (RFC 2132 §3.19). A reservation names this machine's own
+/// forge in it as `stormboot://a.b.c.d` (#271); any other root path is not
+/// ours (an `iscsi:` one for iPXE, say) and is left alone.
+pub const OPT_ROOT_PATH: u8 = 17;
+/// The scheme that makes a root path a portal (#271).
+pub const PORTAL_SCHEME: &str = "stormboot://";
+
+/// What one lease's option 17 says about the portal (#271).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootPath {
+    /// No option 17.
+    Absent,
+    /// A root path of another scheme: not a portal, ignored.
+    Other,
+    /// `stormboot://a.b.c.d`: this machine's forge.
+    Portal([u8; 4]),
+    /// `stormboot://` followed by anything but a usable IPv4 address: a
+    /// choice was made and cannot be read, so nothing may be claimed.
+    Bad,
+}
+
+/// Read option 17's data (#271). Trailing NULs and blanks are padding; the
+/// scheme matches in any case; one trailing `/` is allowed. The address must
+/// be four decimal octets and a unicast host: not 0.x, 127.x, or 224 and up.
+/// A name is `Bad`, not looked up: the portal is an address, as the
+/// medium's `portal =` is.
+pub fn root_path(opt: Option<&[u8]>) -> RootPath {
+    let Some(raw) = opt else { return RootPath::Absent };
+    let mut end = raw.len();
+    while end > 0 && matches!(raw[end - 1], 0 | b' ' | b'\t' | b'\r' | b'\n') {
+        end -= 1;
+    }
+    let Ok(s) = core::str::from_utf8(&raw[..end]) else { return RootPath::Other };
+    let s = s.trim_start();
+    let n = PORTAL_SCHEME.len();
+    if s.len() < n || !s.as_bytes()[..n].eq_ignore_ascii_case(PORTAL_SCHEME.as_bytes()) {
+        return RootPath::Other;
+    }
+    let rest = &s[n..];
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    match portal_address(rest) {
+        Some(a) => RootPath::Portal(a),
+        None => RootPath::Bad,
+    }
+}
+
+fn portal_address(s: &str) -> Option<[u8; 4]> {
+    let mut out = [0u8; 4];
+    let mut parts = s.split('.');
+    for slot in out.iter_mut() {
+        let p = parts.next()?;
+        if p.is_empty() || p.len() > 3 || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *slot = p.parse().ok()?;
+    }
+    if parts.next().is_some() || out[0] == 0 || out[0] == 127 || out[0] >= 224 {
+        return None;
+    }
+    Some(out)
+}
+
+/// Where this boot's engine and NVMe/TCP portal are (#271).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalChoice {
+    /// No lease names one: the medium's `portal =`, the default forge.
+    Medium,
+    /// Every lease that names one names this address; `nic` is the first.
+    Dhcp { addr: [u8; 4], nic: usize },
+    /// Two leases name different forges: no claim from either.
+    Conflict { a: (usize, [u8; 4]), b: (usize, [u8; 4]) },
+    /// A lease's `stormboot://` cannot be read: no claim at all.
+    Bad { nic: usize },
+}
+
+/// Decide from every leased NIC's option 17, `(nic index, what it said)`.
+/// A stated choice that is unreadable or contradicted is never quietly
+/// replaced by the medium's forge: claiming there is what #271 forbids.
+pub fn choose_portal(found: &[(usize, RootPath)]) -> PortalChoice {
+    if let Some(&(nic, _)) = found.iter().find(|(_, r)| *r == RootPath::Bad) {
+        return PortalChoice::Bad { nic };
+    }
+    let mut chosen: Option<(usize, [u8; 4])> = None;
+    for &(nic, r) in found {
+        if let RootPath::Portal(a) = r {
+            match chosen {
+                None => chosen = Some((nic, a)),
+                Some((first, b)) if b != a => {
+                    return PortalChoice::Conflict { a: (first, b), b: (nic, a) };
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    match chosen {
+        Some((nic, addr)) => PortalChoice::Dhcp { addr, nic },
+        None => PortalChoice::Medium,
+    }
+}
+
 /// The MTU an Ethernet interface runs at when DHCP names none (RFC 894).
 pub const DEFAULT_MTU: u32 = 1500;
 
@@ -369,6 +469,66 @@ mod tests {
         m.extend_from_slice(&MAGIC);
         m.extend_from_slice(opts);
         m
+    }
+
+    #[test]
+    fn root_path_reads_only_our_scheme() {
+        let rp = |s: &str| root_path(Some(s.as_bytes()));
+        assert_eq!(root_path(None), RootPath::Absent);
+        assert_eq!(rp("stormboot://192.168.31.203"), RootPath::Portal([192, 168, 31, 203]));
+        assert_eq!(rp("StormBoot://10.0.2.50/"), RootPath::Portal([10, 0, 2, 50]));
+        // Padding some servers add.
+        assert_eq!(root_path(Some(b"stormboot://10.0.2.50\0\0")), RootPath::Portal([10, 0, 2, 50]));
+        // Other schemes are someone else's.
+        assert_eq!(rp("iscsi:10.0.2.2::::iqn.2026-12.lo.test:disk"), RootPath::Other);
+        assert_eq!(rp("/export/root"), RootPath::Other);
+        assert_eq!(rp(""), RootPath::Other);
+        assert_eq!(root_path(Some(&[0xff, 0xfe])), RootPath::Other);
+        // Ours, but not a usable address.
+        for bad in [
+            "stormboot://",
+            "stormboot://forge1.g16.lo",
+            "stormboot://192.168.31",
+            "stormboot://192.168.31.203.1",
+            "stormboot://192.168.31.256",
+            "stormboot://192.168.31.203:9090",
+            "stormboot://192.168.031.0203",
+            "stormboot://0.0.0.0",
+            "stormboot://127.0.0.1",
+            "stormboot://224.0.0.1",
+            "stormboot://255.255.255.255",
+            "stormboot://+1.2.3.4",
+            "stormboot://192.168.31.203//",
+        ] {
+            assert_eq!(rp(bad), RootPath::Bad, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_portal_is_the_medium_s_unless_a_lease_names_one() {
+        use RootPath::*;
+        let f1 = [192, 168, 31, 203];
+        let f2 = [192, 168, 31, 202];
+        assert_eq!(choose_portal(&[]), PortalChoice::Medium);
+        assert_eq!(choose_portal(&[(0, Absent), (1, Other)]), PortalChoice::Medium);
+        assert_eq!(choose_portal(&[(0, Absent), (1, Portal(f1))]), PortalChoice::Dhcp { addr: f1, nic: 1 });
+        assert_eq!(choose_portal(&[(0, Portal(f1)), (2, Portal(f1))]), PortalChoice::Dhcp { addr: f1, nic: 0 });
+        assert_eq!(
+            choose_portal(&[(0, Portal(f1)), (1, Absent), (2, Portal(f2))]),
+            PortalChoice::Conflict { a: (0, f1), b: (2, f2) }
+        );
+        // A choice nobody can read wins over one that can: never claim.
+        assert_eq!(choose_portal(&[(0, Portal(f1)), (1, Bad)]), PortalChoice::Bad { nic: 1 });
+    }
+
+    #[test]
+    fn option_17_is_read_from_a_lease() {
+        let v = b"stormboot://192.168.31.203";
+        let mut o = std::vec![17u8, v.len() as u8];
+        o.extend_from_slice(v);
+        o.push(255);
+        assert_eq!(root_path(dhcp_option(&ack(&o), OPT_ROOT_PATH)), RootPath::Portal([192, 168, 31, 203]));
+        assert_eq!(root_path(dhcp_option(&ack(&[255]), OPT_ROOT_PATH)), RootPath::Absent);
     }
 
     #[test]

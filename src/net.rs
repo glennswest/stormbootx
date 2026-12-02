@@ -683,8 +683,9 @@ impl Nic {
 }
 
 /// DHCP asks for these: mask, router, DNS, host name, domain (#23), the
-/// interface MTU (#165), NTP servers (#77).
-static DHCP_PARAMS: [u8; 7] = [1, 3, 6, 12, 15, 26, 42];
+/// root path that may name this machine's forge (#271), the interface MTU
+/// (#165), NTP servers (#77).
+static DHCP_PARAMS: [u8; 8] = [1, 3, 6, 12, 15, 17, 26, 42];
 
 struct Net {
     nics: Vec<Nic>,
@@ -1130,6 +1131,37 @@ pub fn pump(ms: u64) {
 pub fn addresses() -> Vec<[u8; 4]> {
     let Ok(n) = net() else { return Vec::new() };
     n.addresses()
+}
+
+/// Every NIC's DHCP reply, `(nic index, reply)`, for the NICs that hold a
+/// lease: where a reservation's own forge is read (#271).
+pub fn lease_replies() -> Vec<(usize, Vec<u8>)> {
+    let Ok(n) = net() else { return Vec::new() };
+    n.nics
+        .iter()
+        .filter_map(|c| Some((c.index, c.lease.as_ref()?.reply.clone()?)))
+        .collect()
+}
+
+/// After a first lease, wait up to `secs` more for every NIC with link to
+/// hold one too (#271): a reservation's forge may be on the NIC that leases
+/// second, and reading only the first would claim from the default forge.
+/// Returns the seconds waited. Costs time only on a machine with a NIC that
+/// has link and never leases; the link read here only shortens a wait.
+pub fn settle_leases(secs: u32) -> u64 {
+    let Ok(n) = net() else { return 0 };
+    let start = n.clock.now();
+    let deadline = start + Duration::from_secs(secs as u64);
+    loop {
+        n.poll_all();
+        if n.nics.iter().all(|c| c.lease.is_some() || !c.link_up()) {
+            break;
+        }
+        if n.clock.now() >= deadline {
+            break;
+        }
+    }
+    (n.clock.now() - start).secs()
 }
 
 /// The DHCP reply of the NIC `udp_exchange` would use, for its options

@@ -3,11 +3,17 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+## [v0.48.0] — 2026-12-02
+
+### Added
+- #271: a machine's own forge from its DHCP reservation (stormcentral#1452's per-machine `forge=`). Option 17 (root path) `stormboot://a.b.c.d` on any leased NIC is the engine and NVMe/TCP portal for the whole boot; without it, the medium's `portal =`, so the default forge stays the default and clearing the root path is the way back. The console names the source and address (`portal      : …`). Each NIC with link gets up to 3 s to lease first. A choice that is made and fails stops the boot with its reason and claims nothing, never from the medium's forge: an unreadable value, two NICs disagreeing, an engine that does not answer, or an NVMe/TCP port that takes no connection. Other root paths are ignored, option 66 is never read, and a pinned medium reads none of it. DHCP now asks for option 17.
+
 ### Fixed
 - #275: `build-boot-agent.sh --pin` no longer runs `claim` while it writes `stormboot.conf`. The comment's backquoted `claim = no` (and `local`) sat in an unquoted heredoc, so bash ran them as commands (`claim: command not found`) and left a hole in the comment on every pinned medium. The values were unaffected. They are now plain quotes.
 
 ### Tests
 - #275: `tests/pin-conf.sh` refuses a backquote or `$(` in any stormboot.conf heredoc's text, then builds a `--pin` stick and checks its stormboot.conf line by line.
+- #271: five net-ovmf boots with a second NIC leased by `tests/dhcp-peer.py` and a second forge at 10.0.2.50 (`tests/tcp-relay.py`): one ISO boots into forge1 and into forge, and an `iscsi:` root path, a dead forge and a name each behave as above. Host tests for the parse and the choice. ping-ovmf's peer is now `tests/dhcp-peer.py`.
 
 ## [v0.47.2] — 2026-12-01
 
