@@ -230,6 +230,10 @@ pub struct Mark {
     pub y: usize,
     pub w: usize,
     pub h: usize,
+    /// The screen's linear framebuffer as `arm` found it: base, pixels per
+    /// scan line, and whether its bytes are R,G,B (Blt's are B,G,R). `None`
+    /// on a BLT-only screen. For `poke`, after ExitBootServices (#219).
+    pub fb: Option<(u64, usize, bool)>,
 }
 
 impl Mark {
@@ -252,6 +256,43 @@ impl Mark {
                 self.w * 4,
             );
         }
+    }
+
+    /// The row written into the framebuffer with memory writes only, for
+    /// after ExitBootServices, when no protocol may be called (#219): every
+    /// firmware signals `EXIT_BOOT_SERVICES`, not every one the UEFI 2.8
+    /// group `show` runs from. `false` with no framebuffer.
+    ///
+    /// # Safety
+    /// `fb` is still the screen's framebuffer and the row lies inside it.
+    pub unsafe fn poke(&self) -> bool {
+        let Some((base, stride, rgb)) = self.fb else { return false };
+        let out = base as usize as *mut u32;
+        for row in 0..self.h {
+            for col in 0..self.w {
+                let p = self.px[row * self.w + col];
+                let p = if rgb { (p & 0xff00_ff00) | ((p >> 16) & 0xff) | ((p & 0xff) << 16) } else { p };
+                unsafe { core::ptr::write_volatile(out.add((self.y + row) * stride + self.x + col), p) };
+            }
+        }
+        true
+    }
+}
+
+/// A screen's framebuffer for `Mark::poke`: 32-bit RGB or BGR, large enough
+/// for the row at (x, y, w, h).
+fn linear_fb(gop: *mut GraphicsOutputProtocol, x: usize, y: usize, w: usize, h: usize) -> Option<(u64, usize, bool)> {
+    unsafe {
+        let mode = (*gop).mode;
+        if mode.is_null() || (*mode).info.is_null() || (*mode).frame_buffer_base == 0 {
+            return None;
+        }
+        let info = &*(*mode).info;
+        let stride = info.pixels_per_scan_line as usize;
+        if info.pixel_format.0 > 1 || x + w > stride || ((y + h) * stride * 4) as u64 > (*mode).frame_buffer_size as u64 {
+            return None;
+        }
+        Some(((*mode).frame_buffer_base, stride, info.pixel_format.0 == 0))
     }
 }
 
@@ -405,6 +446,17 @@ pub fn rescan() {
 /// each screen drawn now with `detail`, to be Blt'd then. `None` without the
 /// panel: write to `ConOut` itself.
 pub fn raw_targets(detail: &str) -> Option<(Vec<*mut SimpleTextOutputProtocol>, Vec<Mark>)> {
+    raw_rows(detail, State::Active)
+}
+
+/// The handoff row marked done, saying `detail`, for `Mark::poke` at
+/// ExitBootServices (#219): the last frame then says the kernel has the
+/// machine, not `[ .. ] handoff` over a stopped clock.
+pub fn raw_done(detail: &str) -> Vec<Mark> {
+    raw_rows(detail, State::Done).map(|(_, m)| m).unwrap_or_default()
+}
+
+fn raw_rows(detail: &str, state: State) -> Option<(Vec<*mut SimpleTextOutputProtocol>, Vec<Mark>)> {
     let u = ui()?;
     if !u.installed {
         return None;
@@ -415,7 +467,7 @@ pub fn raw_targets(detail: &str) -> Option<(Vec<*mut SimpleTextOutputProtocol>, 
     }
     let i = Step::Handoff as usize;
     let saved = (u.steps[i].state, core::mem::replace(&mut u.steps[i].detail, String::from(detail)));
-    u.steps[i].state = State::Active;
+    u.steps[i].state = state;
     let mut marks = Vec::new();
     let mut screens = core::mem::take(&mut u.screens);
     for sc in screens.iter_mut() {
@@ -430,7 +482,8 @@ pub fn raw_targets(detail: &str) -> Option<(Vec<*mut SimpleTextOutputProtocol>, 
             let at = y as usize * sc.w as usize;
             px.extend_from_slice(&sc.buf[at + x0 as usize..at + x1 as usize]);
         }
-        marks.push(Mark { gop: sc.gop, px, x: x0 as usize, y: y0 as usize, w: (x1 - x0) as usize, h: (y1 - y0) as usize });
+        let (x, y, w, h) = (x0 as usize, y0 as usize, (x1 - x0) as usize, (y1 - y0) as usize);
+        marks.push(Mark { gop: sc.gop, px, x, y, w, h, fb: linear_fb(sc.gop, x, y, w, h) });
     }
     // The row as it is now, in the buffers (the screens never saw the mark).
     u.steps[i].state = saved.0;

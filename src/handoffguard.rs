@@ -51,11 +51,17 @@ const GREEN: u32 = 0x0000_c000;
 /// The serial line and the panel row, made before the handoff.
 pub const SAID: &str = "handoff     : ExitBootServices called by the bootloader; the drivers stop their devices, the kernel is next";
 const ROW: &str = "ExitBootServices: drivers stopping their devices; kernel next";
+/// The row written at `EXIT_BOOT_SERVICES`, after the drivers' handlers: the
+/// frame left on the screen is the kernel's from here (#219).
+const DONE_ROW: &str = "done: every ExitBootServices handler returned; the kernel has the machine";
 
 struct Guard {
     serials: Vec<*mut SimpleTextOutputProtocol>,
     /// The panel's handoff row on each screen, drawn saying `ROW`.
     marks: Vec<crate::ui::Mark>,
+    /// The same row marked done, saying `DONE_ROW`, poked in at
+    /// `EXIT_BOOT_SERVICES` (#219).
+    done: Vec<crate::ui::Mark>,
     /// `ConOut` itself when the panel does not hold it.
     conout: *mut SimpleTextOutputProtocol,
     line: Vec<u16>,
@@ -136,9 +142,11 @@ pub fn arm() {
     crate::ui::rescan();
     let conout = uefi::table::system_table_raw().map(|st| unsafe { st.as_ref().stdout }).unwrap_or(ptr::null_mut());
     let (serials, marks) = crate::ui::raw_targets(ROW).unwrap_or_default();
+    let done = crate::ui::raw_done(DONE_ROW);
     let mut g = Guard {
         serials,
         marks,
+        done,
         conout,
         line: ucs2(&alloc::format!("{SAID}\r\n")),
         fb: framebuffer(),
@@ -165,7 +173,11 @@ pub fn arm() {
     } else {
         Status::SUCCESS
     };
-    let fb = g.fb.map(|(_, _, w, h)| alloc::format!("a green line on the {w}x{h} screen")).unwrap_or_else(|| "no framebuffer to mark".into());
+    let rows = g.done.iter().filter(|m| m.fb.is_some()).count();
+    let fb = g
+        .fb
+        .map(|(_, _, w, h)| alloc::format!("a green line on the {w}x{h} screen and the handoff row done on {rows} screen(s)"))
+        .unwrap_or_else(|| "no framebuffer to mark".into());
     let watch = match (g.watchdog, dog) {
         (0, _) => alloc::string::String::from("no watchdog (handoff_watchdog = off)"),
         (s, Status::SUCCESS) => alloc::format!("watchdog {s} s until ExitBootServices"),
@@ -232,6 +244,13 @@ unsafe extern "efiapi" fn at_ebs(_: Event, _: *mut c_void) {
         return;
     }
     let Some(g) = guard() else { return };
+    // The handoff row first, whatever the firmware's UEFI revision: the
+    // `BEFORE_EXIT_BOOT_SERVICES` row never shows on firmware older than
+    // UEFI 2.8 (C2NR0Q2 on 2026-11-26: the green line, and the row still at
+    // `EFI stub: Loaded initrd` over a stopped clock, read as a freeze).
+    for m in &g.done {
+        unsafe { m.poke() };
+    }
     let Some((base, stride, w, h)) = g.fb else { return };
     let px = base as usize as *mut u32;
     for y in h - BAND..h {

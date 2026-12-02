@@ -932,6 +932,9 @@ rows = [px[(y * w) * 3:(y * w + w) * 3] for y in range(h - 8, h)]
 green = sum(1 for r in rows for i in range(0, len(r), 3) if r[i] < 0x40 and r[i + 1] > 0x80 and r[i + 2] < 0x40)
 print("band        : %s (%d of %d pixels in the bottom 8 rows of %dx%d)" % ("green along the bottom" if green >= 0.9 * 8 * w else "not green", green, 8 * w, w, h))' "$W/$name.ppm")
         say "[$name] $band"
+        # #219: the frame after ExitBootServices, the handoff row poked in
+        # as done, for a reader of the log.
+        say "[$name] png $(python3 "$ROOT/tests/screen.py" png "$W/$name.ppm")"
     fi
     kill -0 "$qemu" 2>/dev/null || how="qemu exited by itself"
     (( t < LIMIT )) || how="ran the whole ${LIMIT}s"
@@ -1292,6 +1295,7 @@ boot bridge "$host_cpu" "" ok good \
 BOOT_SMBIOS=tcp4probe:ebs BOOT_BAND=1 WAIT_FOR="tcp4probe   : past ExitBootServices" BOOT_SETTLE=1 \
 boot ebs "$host_cpu" "" ok good \
     "handoff     : watchdog 300 s until ExitBootServices; ExitBootServices marked (a console line before, a green line on the " \
+    " screen and the handoff row done on 1 screen(s) after the drivers)" \
     "tcp4probe   : calling ExitBootServices (SMBIOS OEM string tcp4probe:ebs)" \
     "handoff     : ExitBootServices called by the bootloader; the drivers stop their devices, the kernel is next" \
     "tcp4probe   : past ExitBootServices" \
