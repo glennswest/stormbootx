@@ -1404,6 +1404,10 @@ A stick too small to take the new set beside the old is refused for room;
 writing the signed raw disk image instead needs stormcentral to serve one
 (#154).
 
+## `stormbootx-lite`: StormCOS Lite's bootloader (#272)
+
+A fifth binary, for an image that boots from its own disk with no network: StormCOS Lite. It reads `\storm\handoff` from its ESP and the kernel, initramfs and command line it pins. If each matches its SHA-256 and size and passes its checks, it starts the kernel through the Linux EFI-stub ABI: the command line as `LoadOptions`, and the initramfs from a LoadFile2 on the Linux initrd media path. Otherwise it says why and returns to the firmware, starting nothing. `docs/lite-handoff.md` is the contract for Lite's assembler: the artifact for x86-64 (`BOOTX64.EFI`) and AArch64 (`BOOTAA64.EFI`), the ESP layout, the manifest, and what is proven. `tests/lite-ovmf.sh` boots it with a Linux kernel under OVMF.
+
 ## `tcp4probe`
 
 A second binary, `src/tcp4probe.rs`. It reports which of the firmware's

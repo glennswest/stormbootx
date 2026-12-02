@@ -1,7 +1,7 @@
 [package]
 name = "stormbootx"
 description = "UEFI NVMe/TCP boot extension: claim an image by service tag and publish it as EFI_BLOCK_IO_PROTOCOL"
-version = "0.48.0"
+version = "0.49.0"
 edition = "2021"
 license = "MIT"
 
@@ -19,6 +19,13 @@ path = "src/main.rs"
 [[bin]]
 name = "stormbootx-launch"
 path = "src/launch.rs"
+
+# StormCOS Lite's removable-media bootloader (#272): checks the ESP's
+# \storm\handoff and its three files, and starts StormKernel through the
+# Linux EFI-stub ABI (LoadOptions, LoadFile2 initrd). No network.
+[[bin]]
+name = "stormbootx-lite"
+path = "src/lite.rs"
 
 [[bin]]
 name = "tcp4probe"

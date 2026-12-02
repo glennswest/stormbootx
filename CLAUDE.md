@@ -22,7 +22,7 @@ scratch files go in `tmp/`.
 Push first, then `sc-build` from this checkout. It builds the pushed commit
 on a fresh build VM as `stormbuild`. There is no checkout there, and no `ssh root@`.
 The plain `cargo build && cargo test` default does not suit a `no_std` UEFI
-crate, so name the command. This builds the four binaries, runs the fifteen
+crate, so name the command. This builds the five binaries, runs the sixteen
 host suites and the initiator crate's tests, boots `espprobe` and stormbootx under OVMF, boots an ISO's
 `startup.nsh` from two EFI Shells, and runs the self-update's boots:
 
@@ -43,6 +43,7 @@ sc-build 'cargo build --release --target x86_64-unknown-uefi && mkdir -p t && \
   rustc --edition 2021 --test src/distmedia.rs -o t/distmedia-test && ./t/distmedia-test && \
   rustc --edition 2021 --test src/bootrec.rs -o t/bootrec-test && ./t/bootrec-test && \
   rustc --edition 2021 --test src/wipe.rs -o t/wipe-test && ./t/wipe-test && \
+  rustc --edition 2021 --test src/litehandoff.rs -o t/litehandoff-test && ./t/litehandoff-test && \
   cargo test -p nvme-tcp-initiator && cargo clippy -p nvme-tcp-initiator --all-targets -- -D warnings && \
   R=${CARGO_TARGET_DIR:-target}/x86_64-unknown-uefi/release && \
   tests/esp-ovmf.sh $R/espprobe.efi $R/tcp4probe.efi && \
@@ -76,7 +77,9 @@ sc-build 'cargo build --release --target x86_64-unknown-uefi && mkdir -p t && \
   EFI_NAME=BOOTAA64.EFI tests/iso-layout.sh t/arm/boot/stormbootx-arm64.iso && \
   EFI_NAME=BOOTAA64.EFI tests/usb-layout.sh t/arm/boot/stormbootx-arm64-usb.img t/arm/media && \
   deploy/build-golden.sh stormbootx-arm64-disk $PWD/t/armdisk && \
-  cargo build --release --target aarch64-unknown-uefi --bin tcp4probe && \
+  cargo build --release --target aarch64-unknown-uefi --bin tcp4probe --bin stormbootx-lite && \
+  tests/lite-ovmf.sh $R/stormbootx-lite.efi ${CARGO_TARGET_DIR:-target}/aarch64-unknown-uefi/release/stormbootx-lite.efi && \
+  tests/repro.sh stormbootx-lite && \
   ARCH=arm64 A64_GOLDEN_ISO=t/arm/boot/stormbootx-arm64.iso A64_GOLDEN_DISK=t/armdisk/boot/stormbootx-arm64-disk.img \
     tests/net-ovmf.sh t/arm/bin/stormbootx.efi ${CARGO_TARGET_DIR:-target}/aarch64-unknown-uefi/release/tcp4probe.efi && \
   scripts/build-stormdist.sh $PWD/t/sd && tests/dist-ovmf.sh $R/tcp4probe.efi t/sd/stormdist && \
@@ -116,6 +119,17 @@ contents; xorriso writes Rock Ridge with owner 0 (`-r`), `TZ=UTC`; the
 stormnic drivers build remapped with `/Brepro`. The second build runs with
 umask 077, another zone and (`unshare -r`) another uid. Nothing on a medium
 may come from the clock, a random number or the build user.
+
+`tests/lite-ovmf.sh LITE.EFI [ARM64-LITE.EFI]` (#272) boots `stormbootx-lite`
+under OVMF from a GPT disk whose ESP holds the Lite contract
+(`docs/lite-handoff.md`), with a real Linux EFI-stub kernel (the build VM's
+`/usr/lib/modules/$(uname -r)/vmlinuz`, or `LITE_KERNEL`) and a newc
+initramfs whose `/init` is `tests/lite-init.rs` (static musl): `good` must
+print `lite-init: pid 1` and `/proc/cmdline` exactly the pinned line;
+`tampered` (a kernel byte changed after pinning), `nordinit` and
+`nohandoff` are refused with no kernel started. The arm64 build is checked
+as a PE32+ aa64 EFI application only (no aarch64 kernel on the build VM).
+StormKernel through it is unproven until Lite's exact-image run.
 
 `tests/ping-ovmf.sh STORMBOOTX.EFI` (#217) boots stormbootx on QEMU's UDP
 socket netdev with a Python peer on the other end (`tests/dhcp-peer.py
@@ -429,6 +443,8 @@ kept for a later need; the test command sets it to keep the code honest.
 | `src/esp.rs` | the attached ESP read without the firmware's FAT (#37): GPT, FAT12/16/32 at 512..4096-byte sectors; listings, reads at any position and lookups from a directory for `espfs.rs` (#42); `partitions`, every GPT entry, for the inventory (#167) |
 | `src/espboot.rs` | read `BOOTX64.EFI` through `esp.rs` and `LoadImage` it from the buffer, under the ESP's path |
 | `src/espfs.rs` | a read-only `EFI_SIMPLE_FILE_SYSTEM` over `esp.rs` on the bridged ESP's partition handle (#42), so the bootloader opens its other files; `withdraw` before the disk goes, `Err` (and the record kept) when one stays installed, which resets rather than returns (#230) |
+| `src/lite.rs` | fifth binary, `stormbootx-lite` (#272): StormCOS Lite's `BOOTX64.EFI`/`BOOTAA64.EFI`; reads `\storm\handoff` and the kernel, initramfs and cmdline it pins from its own ESP, and starts the kernel through the Linux EFI-stub ABI (`LoadOptions`, a LoadFile2 on the Linux initrd media path); no network; refuses and returns `LOAD_ERROR` on anything unpinned (`docs/lite-handoff.md`) |
+| `src/litehandoff.rs` | the Lite handoff's contract (#272): `\storm\handoff`'s parse, the pins, the PE/newc/cmdline checks, the UCS-2 load options, the initrd media path (core-only, digest handed in, host-tested) |
 | `src/espprobe.rs` | third binary: who can read a 4K ESP; booted under OVMF by `tests/esp-ovmf.sh` |
 | `src/sha256.rs` | the digest, because `EFI_HASH2` is optional |
 | `src/config.rs` | the target, read from the media rather than compiled in; `local.conf` read before `stormboot.conf` (#83); `boot_from_ram_disk` (#172: the image's volume has a RAM-disk device-path node, i.e. UEFI HTTP boot of the ISO; `media : a RAM disk (UEFI HTTP boot): the downloaded image, gone at reset`, and `selfupdate` declines it) |
@@ -701,7 +717,7 @@ The work plan is docs/work-plan.md (not loaded by default: grep -n "^### " docs/
 
 ## Status
 
-v0.48.0 (#271: a DHCP reservation's option 17 `stormboot://a.b.c.d` names a machine's own forge; the medium's is the default; a made choice that fails claims nothing; #275). v0.47.2 (#263: the EFI Shell fallback uses `goto done` after the first medium instead of a shell variable; the signed-update suite updates a real v0.35.0 stick and boots it through both OVMF shells with the stale guard: full suite PASS on ef46651; X9 proof pending). v0.47.1 was not promoted: the old Shell rejected `exit /b` in the two-media test.
+v0.49.0 (#272: `stormbootx-lite`, StormCOS Lite's EFI-stub handoff of a pinned kernel, initramfs and cmdline; proven under OVMF with a Linux kernel, StormKernel's run pending). v0.48.0 (#271: a DHCP reservation's option 17 `stormboot://a.b.c.d` names a machine's own forge; the medium's is the default; a made choice that fails claims nothing; #275). v0.47.2 (#263: the EFI Shell fallback uses `goto done` after the first medium instead of a shell variable; the signed-update suite updates a real v0.35.0 stick and boots it through both OVMF shells with the stale guard: full suite PASS on ef46651; X9 proof pending). v0.47.1 was not promoted: the old Shell rejected `exit /b` in the two-media test.
 
 v0.47.0 (#172: the arm64 media carry stormnic-realtek v0.2.0, ec56f90, built for aarch64; build-nic-drivers.sh builds it for x86_64 too, out of the x86 media). v0.46.5 (#265: a claim that moves on to a name the intent was not read under reads its intent first; `local` there claims nothing). v0.46.4 (#263: `startup.nsh` writes its guard as a stored `no` too; #217: ICMP echo answered). v0.46.3 (#228, #227, #208: stormnic-virtio v0.2.2, stormnic-e1000e 976f0d5, stormnic-mlx4 v0.3.1, each a P0 driver fix). v0.46.2 (#263: `startup.nsh` says what it found on each fsN and resets its guard to `no`; stormbootx says why it returns, and waits 30 s before returning to an EFI Shell). v0.46.1 (#263: `startup.nsh` deletes its guard first; an AMI shell kept it across a reset). v0.46.0 (#262: the `fresh` intent wipes the drives the install takes, never its own media, before the installer). v0.45.5 (#236: a bootloader that is not stormuefi, on an image with no pallet, gets the firmware's console). v0.45.4 (#235: the console's `pci` opens root bridges GET_PROTOCOL; #234: `--pin` writes `claim = no`). v0.45.3 (#233: the self-update's chunked HTTP framing cannot be made to panic by a chunk size). v0.45.2 (#232: every NVMe/TCP PDU header checked before its body; a malformed target is an error, never a panic). v0.45.1 (#231: a NIC that fails to start is given back to the firmware at once; the API's status never takes the stack again). v0.45.0 (#229: the medium's bootloader is stormbootx-launch, never rewritten; a boot record write activates a payload, so no power loss leaves a medium without a bootloader; #241, #230). v0.44.0 (#220: the boot panel drawn with stormblock-screen-spec in the boot screen's look, its first frame left up at the handoff; #201: the nic-drivers golden retired). v0.43.0 (#219: the handoff's guard). v0.42.0 (#213: each start's console in `\stormboot\last.log`, a failed trial's in `trial.log`, both in the claim; #202: our drivers only, no FEC in stormbootx, the fw medium retired). v0.41.0 (#198: a stormdist release medium installs offline, `install_source =`; the rustnic media carry stormnic-igb 80c9ea5, #69, and stormnic-mlx4 f3d3bc2, #195). v0.40.0 (#70: the rustnic media carry stormnic-e1000e d0bc5ec; `prefer_media_drivers = e1000e`). v0.39.2 (#192: the rustnic media carry stormnic-ixgbe 4b4813d, jumbo frames). v0.39.1 (#189: a clean `local` with a disk that boots does not wait at `press c`). v0.39.0 (#186: `fec_pin = rs` on every golden, the FEC pin at boot; removed by #202). v0.38.1 (#186: the ConnectX scan starts at each root bridge's first bus). v0.38.0 (#185: `boot/<golden>-usb.img`, the GPT + FAT32 stick a Dell 14G boots). v0.37.0 (#131: `prefer_media_drivers = mlx5`, the `stormbootx-mlx5test` medium). v0.36.0 (#183: the engine's boot port, falling back to `api_port`; `StormBootEngine`). v0.35.1 (#180: `startup.nsh` starts one medium only; the last screen line names the build). v0.35.0 (#172: UEFI HTTP boot of the ISO, the arm64 USB stick and stick updater). v0.34.0 (#167: `maint` claims and boots the maintenance image, stormblock#497). v0.33.1 (#167: the intent's host is a name; laptop-ovmf boots the real command record). v0.33.0 (#167 phase 1: stormbootx's own API on port 9180 taking Ed25519-signed commands; the hold on a failed boot; goldens `hold = 120`). v0.32.0 (#167's inventory v2, #168's ARP priming and timing line, #99's parked cap9 in 50 ms). v0.29.0 (#151: stormbootx-stick; released, frozen until 2026-10-17, then the master promotes it). v0.28.2 was #130 (reproducible media); v0.28.0 was #144 (the boot panel); v0.27.0 was #148 (the self-update resolves its host); v0.26.0 was #145 (the fall-through starts the local disk itself); v0.25.0 was #128: #4, #10, #17, #25, #36, #42, #53, #67 and #138. **First complete NVMe/TCP attach on real hardware: 2026-09-05**
 (and the same day, the full chain: chain-load into stormuefi and a running

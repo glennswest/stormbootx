@@ -3,6 +3,14 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+## [v0.49.0] — 2026-12-02
+
+### Added
+- #272: `stormbootx-lite`, StormCOS Lite's removable-media bootloader (`BOOTX64.EFI`, `BOOTAA64.EFI`). It reads `\storm\handoff` and the `storm/kernel`, `storm/initramfs` and `storm/cmdline` it pins (SHA-256 and size), checks the kernel is a PE32+ EFI application for this machine, the initramfs newc, and the command line one line leaving `rdinit=/init` and `init=/sbin/init` in force. It then starts the kernel through the Linux EFI-stub ABI: the exact command line as `LoadOptions`, and the initramfs from a LoadFile2 on the Linux initrd media path. Anything else is refused with its reason and `LOAD_ERROR`. `docs/lite-handoff.md` is the contract for Lite's assembler.
+
+### Tests
+- #272: `tests/lite-ovmf.sh` boots it under OVMF with a Linux EFI-stub kernel and an initramfs whose `/init` (`tests/lite-init.rs`) prints its PID and `/proc/cmdline`: PID 1 and the pinned line exactly. A tampered kernel, a command line without `rdinit=/init` and a missing manifest are refused. The arm64 build is checked as an aa64 PE32+ EFI application. `src/litehandoff.rs`'s host tests; `tests/repro.sh stormbootx-lite`.
+
 ## [v0.48.0] — 2026-12-02
 
 ### Added
