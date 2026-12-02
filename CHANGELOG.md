@@ -3,6 +3,28 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+## [v0.50.0] — 2026-12-02
+
+### Added
+- #191: of several local disks whose ESP carries `BOOTX64.EFI`, the one with a stormcos pallet in its GPT boots (and `auto` asks about it); before, the first in the firmware's handle order did, so a stale disk with another OS's ESP could boot instead of the install (stormuefi#70 made this pick decide the install). Every candidate is named on the console with the chosen one marked. Two stormcos disks are still taken in handle order, said on the console.
+- #179: `stormbootx-stick` moves the stick's backup GPT header (and its entries) to the stick's end, and grows the protective MBR, before it mounts the ESP. The disk image written raw onto a bigger stick left the backup at the image's end, and the kernel said `Alternate GPT header not at the end of the disk` on every boot. Partitions are unchanged; a GPT it does not understand is reported and left alone; `--dry-run` only says what it would do. `--disk NAME` names the stick's disk beside `--esp`. The logic is `src/gptfix.rs` (core only, host-tested).
+
+### Changed
+- #250: the rustnic media carry stormnic-mlx5 343c359 (was d11b572): the SNP child published and withdrawn all or nothing and kept while held, ExitBootServices' event before the child, MANAGE_PAGES pages kept on a timeout, DMA buffers all or none, optional register reads refused quietly, the FEC judged at the running speed, the PPLM 25G/50G admins set as a pair.
+- #225: `stormblock-screen-spec` pinned at stormblock e6a6400 (was b74b783); the crate's only change is its licence, TBD to MIT.
+
+### Fixed
+- #178: `stormbootx-stick` skips an empty drive (size 0 or ENOMEDIUM: a BMC's virtual media with nothing inserted) as `no medium; not a stick`, not as refused.
+- #182: the inventory calls a UEFI HTTP boot's RAM disk bus `ramdisk`, not the NIC's `virtio`.
+- #278: CLAUDE.md, README and the slides name the `stormbootx-rustnic` component for image requests. The `stormbootx` component is the retired fw medium, whose builds refuse (#214); v0.47.2 to v0.49.0 were requested that way and got no golden. README and slides: the registered components, minismbd serving goldens, stormuefi's `esp` component (#177, #246, #156).
+
+### Tests
+- #165: ping-ovmf's two leases offer DHCP option 26: 9000 (more than the SNP carries: `mtu 1500 (DHCP offers 9000; the SNP of …`) and 1400 (`mtu 1400 (DHCP option 26)`, applied).
+- #191: shell-ovmf `STALE_DISK=1`: a stale disk with another OS's ESP first in the firmware's order and the installed disk with a pallet; the installed one must be marked and start.
+- #179: `src/gptfix.rs`'s host tests on `sfdisk` images (`sfdisk --verify` clean after, the partition unchanged, refusals write nothing); `tests/stick.sh` `gptdry`, `gpt`, `gptagain`. #178: stick.sh's machine gains an empty USB drive.
+- #182: net-ovmf `httpboot` and `httpimg` expect `: ramdisk `.
+- #160: `REPRO_MEDIA` builds `stormbootx-arm64` and `stormbootx-arm64-disk` twice and compares every file.
+
 ## [v0.49.0] — 2026-12-02
 
 ### Added

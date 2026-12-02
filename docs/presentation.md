@@ -45,11 +45,10 @@ stormcentral relationships (stormcentral check: the project's group):
 ```
 
 As components (`stormcentral component list`), stormbootx ships as
-`stormbootx` and `stormbootx-rustnic` of kind **media** (and the `-disk`
-images, #41); each medium carries its own NIC drivers (no `nic-drivers`
-golden since #201).
-stormuefi has no component entry of its own; its ESP golden is
-stormcentral#215.
+`stormbootx-rustnic` and `stormbootx-arm64` of kind **media** (and their
+`-disk` images, #41); each medium carries its own NIC drivers (no
+`nic-drivers` golden since #201; the fw `stormbootx` medium is retired, #202).
+stormuefi ships as the `esp` media component, its golden in every release.
 
 Boot is **two stages**. stormbootx picks and attaches the image; the
 `BOOTX64.EFI` it starts on a stormcos image is **stormuefi**, which verifies
@@ -289,9 +288,7 @@ smoltcp, through stormuefi to a running stormcos (#56, #68).
 |---|---|---|
 | #69–#74 | more Rust NIC drivers (iPXE retired from every medium, #91) | paused by the owner at P3 |
 | #92, #89 | v0.29.0 promoted (canary server1 first, the master, after the 2026-10-17 freeze), and a stick taking it on metal | the master |
-| #100 | more than one NVMe/TCP command in flight (~46 MiB/s on metal) | — |
 | #110 | the claim over HTTPS against a fleet CA | — (stormcos#35 closed as a design) |
-| #14 | test containers | a test's engine token (stormcentral#133) |
 
 ---
 

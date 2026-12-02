@@ -346,7 +346,11 @@ at it until one record write does, and the launcher is never touched. A
    "can boot" when it is a whole, present, non-removable disk other than the
    media stormbootx was loaded from, and its GPT has an ESP carrying
    `\EFI\BOOT\BOOTX64.EFI`. `esp.rs` reads that, with no network and no
-   firmware FAT, and the file is found, not read. The console prints
+   firmware FAT, and the file is found, not read. Of several such disks the
+   one with a stormcos pallet in its GPT is taken, else the first in the
+   firmware's order, and each is listed with the chosen one marked `->`
+   (#191: stormuefi boots the disk it was started from first, so this pick
+   decides which install boots). The console prints
    `local : disk N (…): ESP partition P, FATn, …` and falls through, or
    `local : nothing to boot (…); claiming` with the reason for each disk.
    So a bare machine, or one the engine does not know yet, still claims and
@@ -1142,8 +1146,9 @@ ends, and a `local` intent end in `fall_through`:
    - If there are any, it prints `falling through to the local disk (N found)`.
    - If there are none, it says so and waits 30 s.
 6. With a local disk, it starts that disk's `\EFI\BOOT\BOOTX64.EFI` itself
-   (`blockio::boot_local`, #145): the first whole, non-removable disk other
-   than the boot media whose GPT ESP carries one (the disk `auto` asks about,
+   (`blockio::boot_local`, #145): a whole, non-removable disk other than the
+   boot media whose GPT ESP carries one, the stormcos install first (#191;
+   the disk `auto` asks about,
    printed as `local : disk N (…)`), through the firmware's FAT, else read by
    `esp.rs` (`esp =` applies, as for the attached image). Returning is not
    enough: where the EFI Shell started stormbootx from `startup.nsh` (the X9
@@ -1711,7 +1716,7 @@ intent needs the token.
 
 **How it ships: as goldens** (owner, 2026-09-28, #21: everything is a
 golden). Nothing is kept on the build box. A machine's virtual CD is to be
-served from the golden (minismbd#7, open), not from a copied file.
+served from the golden (minismbd serves goldens since minismbd#7), not from a copied file.
 `deploy/build-golden.sh <golden> OUT` writes one golden's tree into OUT and
 does nothing else, for stormcentral to run into the volume it mounts. Our drivers only (#202): the fw goldens
 (`stormbootx`, `stormbootx-disk`, no NIC drivers) are retired and build only
@@ -1774,8 +1779,9 @@ family's boothelper (`stormbootx` or `stormbootx-rustnic`), not its own, so a
 stick takes the same signed promotion as the ISO. The ESP is 64 MiB rather
 than the ISO's 4 because a stick is writable and updates itself, writing the
 new set beside the old. The sc-build check boots each image as a USB stick
-under OVMF (`tests/media-ovmf.sh IMG …`). Registering them with stormcentral
-is stormcentral#190.
+under OVMF (`tests/media-ovmf.sh IMG …`). stormcentral registers
+`stormbootx-rustnic-disk` and `stormbootx-arm64-disk` (stormcentral#190,
+closed); the fw `stormbootx-disk` is retired (#202) and not registered.
 
 **Two media, side by side (#45, #52).** `stormbootx` is the
 firmware-drivers medium: no `\stormboot\drivers` at all, so every NIC is
@@ -1874,7 +1880,10 @@ The fw medium's `BUILD` says `drivers = none`, and a `--drivers` given to
 its boothost on the engine, so one golden boots every machine. stormbootx is
 a stormcentral component of kind `media`, and so is `stormbootx-rustnic`:
 `stormcentral component build <name>` builds each into a drive golden whose
-bytes are its `boot/<name>.iso`. The two `-disk` goldens are not registered yet (stormcentral#190).
+bytes are its `boot/<name>.iso`. `stormbootx-rustnic-disk`, `stormbootx-arm64`
+and `stormbootx-arm64-disk` are registered too. The `stormbootx` component is
+the fw medium #202 retired: its builds refuse (#214), so request
+`stormbootx-rustnic` (#278).
 
 ## Firmware requirements
 
