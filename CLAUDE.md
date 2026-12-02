@@ -388,8 +388,13 @@ drive, and anything left on the VM is destroyed, so never write outside the job
 `nic-drivers` golden (#201): every medium builds its own drivers with
 `scripts/build-nic-drivers.sh`. To look at media in an
 `sc-build`, build it under `t/` and inspect it in the same job. The golden
-request, once stormbootx is a component, is `stormcentral component build
-stormbootx --url http://stormcentral.g8.lo`. The fw goldens (`stormbootx`, `stormbootx-disk`: no NIC drivers, the
+request is `stormcentral component build stormbootx-rustnic --url
+http://stormcentral.g8.lo` (and `stormbootx-rustnic-disk`; the arm64 pair
+likewise). **Never the `stormbootx` component:** it is the retired fw medium
+and its recipe refuses (#214, stormcentral#1880), so a request for it
+builds nothing; v0.47.2 to v0.49.0 were requested that way and got no
+golden (#278). A tag is not a release: the sticks take only what
+`stormcentral stormbootx promote` serves. The fw goldens (`stormbootx`, `stormbootx-disk`: no NIC drivers, the
 firmware's own) are retired by #202 (the owner, 2026-11-14: "the fw medium
 should go too, our drivers only") and build only with `STORMBOOTX_FW_MEDIA=1`,
 kept for a later need; the test command sets it to keep the code honest.

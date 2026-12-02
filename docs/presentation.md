@@ -242,8 +242,8 @@ Read from the volume it booted from. `key = value`, each key independent.
   and build only with `STORMBOOTX_FW_MEDIA=1`; the drivers ship inside each
   medium, not as a golden of their own (#201), and no iPXE anywhere (#91). Every golden names no fallback
   namespace (#36). Both media are stormcentral components of kind
-  `media`: `stormcentral component build stormbootx` (or
-  `stormbootx-rustnic`) builds a drive golden whose bytes are the ISO.
+  `media`: `stormcentral component build stormbootx-rustnic` (or
+  `stormbootx-rustnic-disk`) builds a drive golden whose bytes are the ISO.
   Nothing is kept on the build box.
 - **Packaging** is `scripts/build-boot-agent.sh`; hand-built variants:
   `--pin`, `--probe`.
