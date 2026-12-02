@@ -22,7 +22,15 @@ fn main() {
         Ok(f) => Box::new(f),
         Err(_) => Box::new(std::io::stdout()),
     };
-    let _ = writeln!(out, "lite-init: pid {}", std::process::id());
+    // Each line in one write: the console is unbuffered, and the kernel's
+    // last boot messages (`x86/mm: Checked W+X mappings`) land between the
+    // pieces of a formatted write. A second's wait lets them finish first.
+    let mut line = |s: String| {
+        let _ = out.write_all(s.as_bytes());
+        let _ = out.flush();
+    };
+    line(format!("lite-init: pid {}\n", std::process::id()));
+    std::thread::sleep(std::time::Duration::from_secs(1));
     let _ = std::fs::create_dir_all("/proc");
     // SAFETY: NUL-terminated literals; no data.
     let r = unsafe { mount(c"proc".as_ptr(), c"/proc".as_ptr(), c"proc".as_ptr(), 0, std::ptr::null()) };
@@ -31,9 +39,8 @@ fn main() {
     } else {
         String::from("(proc not mounted)")
     };
-    let _ = writeln!(out, "lite-init: /proc/cmdline = {}", cmd.trim_end_matches('\n'));
-    let _ = writeln!(out, "lite-init: powering off");
-    let _ = out.flush();
+    line(format!("lite-init: /proc/cmdline = {}\n", cmd.trim_end_matches('\n')));
+    line(String::from("lite-init: powering off\n"));
     // SAFETY: plain syscalls; PID 1 may power off.
     unsafe {
         sync();
