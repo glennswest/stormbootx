@@ -245,6 +245,37 @@ cp "$EFI" "$W/A.efi"
 attached=("blockio     : published on handle" "is there a TCP/IP stack in this firmware")
 FIX="$ROOT/tests/fixtures"
 
+# #263: an actual v0.35.0 agent on its original launcher-free layout must
+# take a newer signed promotion. Its old startup.nsh is replaced before the
+# updater restarts; then both Shell 2.31 and Shell 2.x must launch the new
+# medium even with stormbootx_started=yes left in the variable store.
+if [[ -n "${LEGACY_EFI:-}" ]]; then
+    [[ -s "$LEGACY_EFI" && -s "${LEGACY_STARTUP:-}" ]] || die "v0.35.0 update inputs are missing"
+    current_img=$IMG
+    IMG="$W/legacy.img"
+    "$ROOT/scripts/build-boot-agent.sh" --binary "$LEGACY_EFI" --no-launcher \
+        --engine 10.0.2.2 --api-port "$PORT" --port "$NVME_PORT" --nsid 1 \
+        --ntp "10.0.2.2:$NTP_PORT" --update "$URL" --output "$IMG" >/dev/null
+    mcopy -o -i "$IMG@@$OFF" "$LEGACY_STARTUP" ::/startup.nsh
+    release 4 "$UPDATE_KEY"
+    uboot legacy-0350 \
+        "stormbootx 0.35.0" \
+        "update      : v0.35.0 -> v$TV" \
+        "restarting into it" \
+        "stormbootx $VERSION" \
+        "not:does not verify"
+    same /startup.nsh "$W/rel4/startup.nsh"
+    same /EFI/BOOT/BOOTX64.EFI "$W/rel4/EFI/BOOT/BOOTX64.EFI"
+    state_has "serial = 4"
+    for shell in old ovmf; do
+        MEDIA_DISK=1 STALE_GUARD=1 LAYOUT=cd-last \
+            START_ONLY_BANNER="stormbootx $VERSION" \
+            "$ROOT/tests/shell-ovmf.sh" "$IMG" "$shell" "stormbootx $VERSION"
+    done
+    IMG=$current_img
+    cp "$OVMF_VARS" "$W/update.vars"
+fi
+
 # #148: `update =` names a host. It is looked up at the lease's DNS server
 # (slirp's 10.0.2.3), which needs the check to wait for DHCP: it ran before
 # any lease and printed `none in the lease` on every metal boot. A .invalid

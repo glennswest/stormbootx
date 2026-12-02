@@ -25,13 +25,17 @@
 # \EFI\BOOT\BOOTX64.EFI, the installed disk. stormbootx falls through (no
 # network) and must start that file itself rather than return to the shell.
 #
-# STALE_GUARD=1 (#263): the guard already set in the variable store.
+# STALE_GUARD=1 (#263): the old guard already set in the variable store.
+# MEDIA_DISK=1 boots a writable GPT stick as the media instead of an ISO, so
+# a signed update can be checked through the shell as well as by direct boot.
+# START_ONLY_BANNER=TEXT stops once the script and that binary's banner have
+# appeared. The signed-update check needs no 30-second return countdown.
 # SECOND_CD=1 (#180) is server7's layout: a second stormbootx medium mapped
 # after the first (its stick and a BMC's old virtual CD). The shell's disk is
 # removable here: fixed, it would be the "local disk" stormbootx starts, and
 # the shell would run the script again. The first medium returns (no network,
 # no local disk) and the script must stop there: exactly one
-# `starting stormbootx from`, then `back at the shell`. SCREEN_PNG=1 prints
+# `starting stormbootx from`, then `returned to the shell`. SCREEN_PNG=1 prints
 # the screen at that moment as a base64 PNG line (`shell-ovmf: png …`).
 #
 # Needs qemu-system-x86_64, OVMF, mkfs.fat, mtools, sfdisk and curl (old).
@@ -134,26 +138,45 @@ fi
 accel=tcg
 [[ -w /dev/kvm ]] && accel=kvm
 say "booting $(basename "$SHELL_EFI") ($SHELL_ARG) with $(basename "$ISO"), $LAYOUT, under OVMF ($accel, up to ${LIMIT}s)"
+if [[ -n "${MEDIA_DISK:-}" ]]; then
+    [[ -z "${SECOND_CD:-}" ]] || die "MEDIA_DISK and SECOND_CD cannot be combined"
+    media_dev=(-drive if=none,id=cd,format=raw,file="$ISO"
+               -device virtio-blk-pci,drive=cd,addr="$CD_ADDR",bootindex=1)
+else
+    media_dev=(-device virtio-scsi-pci,id=scsi,addr="$CD_ADDR"
+               -drive if=none,id=cd,media=cdrom,format=raw,readonly=on,file="$ISO"
+               -device scsi-cd,drive=cd,bus=scsi.0,scsi-id=0,bootindex=1)
+fi
 qargs=(-machine q35,accel="$accel" -m 512
     -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE"
     -drive if=pflash,format=raw,file="$W/vars.fd"
-    -device virtio-scsi-pci,id=scsi,addr="$CD_ADDR"
-    -drive if=none,id=cd,media=cdrom,format=raw,readonly=on,file="$ISO"
-    -device scsi-cd,drive=cd,bus=scsi.0,scsi-id=0,bootindex=1
+    "${media_dev[@]}"
     -drive if=none,id=sh,format=raw,file="$W/shell.img"
     "${shdev[@]}" "${ldisk[@]}"
     -net none
     -display none -serial file:"$W/serial.log" -no-reboot)
-if [[ -n "${SECOND_CD:-}" ]]; then
-    # The script's last line ends the wait: everything that was going to
-    # start has started and returned.
+if [[ -n "${START_ONLY_BANNER:-}" ]]; then
+    [[ -z "${SECOND_CD:-}" ]] || die "START_ONLY_BANNER and SECOND_CD cannot be combined"
+    qemu-system-x86_64 "${qargs[@]}" &
+    qemu=$!
+    t=0
+    until { grep -qF "startup.nsh: starting stormbootx from" "$W/serial.log" 2>/dev/null &&
+            grep -qF "$START_ONLY_BANNER" "$W/serial.log" 2>/dev/null; }; do
+        kill -0 "$qemu" 2>/dev/null || break
+        (( t < LIMIT )) || break
+        sleep 1; t=$((t + 1))
+    done
+    kill "$qemu" 2>/dev/null || true; wait "$qemu" 2>/dev/null || true
+elif [[ -n "${SECOND_CD:-}" ]]; then
+    # The first agent's return line ends the wait: exit /b must prevent a
+    # second medium from starting after it.
     qemu-system-x86_64 "${qargs[@]}" \
         -drive if=none,id=cd2,media=cdrom,format=raw,readonly=on,file="$ISO" \
         -device scsi-cd,drive=cd2,bus=scsi.0,scsi-id=1,bootindex=3 \
         -monitor unix:"$W/mon",server,nowait &
     qemu=$!
     t=0
-    until grep -q "startup.nsh: back at the shell" "$W/serial.log" 2>/dev/null; do
+    until grep -q "startup.nsh: stormbootx on .* returned to the shell" "$W/serial.log" 2>/dev/null; do
         kill -0 "$qemu" 2>/dev/null || break
         (( t < LIMIT )) || break
         sleep 1; t=$((t + 1))
@@ -174,17 +197,9 @@ if [[ -n "${SECOND_CD:-}" ]]; then
     starts=$(grep -cF "startup.nsh: starting stormbootx from" "$W/console.txt" || true)
     say "startup.nsh started stormbootx $starts time(s)"
     [[ $starts == 1 ]] || { say "it must start one medium only"; fail=1; }
-    set -- "$@" "startup.nsh: back at the shell"
+    set -- "$@" "startup.nsh: stormbootx on fs" "returned to the shell"
 fi
-# The script says what it found (#263): the guard set to no whatever the
-# store kept, and the stale one as it was found.
-# The shells drop an echo's double quotes.
-set -- "$@" 'startup.nsh: the guard is now no'
-if [[ -n "${STALE_GUARD:-}" ]]; then
-    # Said, not required: whether this shell reads the planted variable back
-    # is the shell's; the guard reset above is what must hold.
-    say "the shell read the stale guard as: $(grep -o 'the guard was [a-z]*' "$W/console.txt" | head -1)"
-fi
+# The script never reads or writes the stale firmware variable (#263).
 # A stormbootx that returns to the shell says why and waits 30 s first
 # (#263). Only SECOND_CD's returns: elsewhere the shell's own fixed disk is
 # the local disk the fall-through starts (its BOOTX64.EFI is the shell).

@@ -35,4 +35,24 @@ cp "${CARGO_TARGET_DIR:-$ROOT/target}/x86_64-unknown-uefi/release/stormbootx.efi
 # The launcher (#229) beside it, where build-boot-agent.sh looks for it.
 cp "${CARGO_TARGET_DIR:-$ROOT/target}/x86_64-unknown-uefi/release/stormbootx-launch.efi" "$T/"
 
-UPDATE_KEY="$T/key.pem" "$ROOT/tests/net-ovmf.sh" "$T/stormbootx-testkey.efi" "$PAYLOAD"
+# #263: exercise the oldest stick we promise to update, v0.35.0, with its
+# actual binary and startup.nsh. Both releases carry the same freshly made
+# test public key; no test key enters a golden.
+mkdir "$T/legacy"
+LEGACY_REF=ee2943e9b087cf635d08216a7861f0920f0155ed
+if ! git -C "$ROOT" rev-parse -q --verify refs/tags/v0.35.0 >/dev/null ||
+   ! git -C "$ROOT" cat-file -e "${LEGACY_REF}^{commit}" 2>/dev/null; then
+    git -C "$ROOT" fetch --no-tags origin tag v0.35.0
+fi
+[[ $(git -C "$ROOT" rev-parse 'v0.35.0^{}') == "$LEGACY_REF" ]] \
+    || { say "FAIL: v0.35.0 is not $LEGACY_REF"; exit 1; }
+git -C "$ROOT" archive "$LEGACY_REF" | tar -x -C "$T/legacy"
+say "building v0.35.0 with the test key compiled in"
+( cd "$T/legacy" && STORMBOOTX_UPDATE_TEST_KEY=$PUB STORMBOOTX_BUILD=legacy-update-test \
+    cargo build --locked --release --target x86_64-unknown-uefi --bin stormbootx )
+cp "${CARGO_TARGET_DIR:-$ROOT/target}/x86_64-unknown-uefi/release/stormbootx.efi" "$T/stormbootx-0350.efi"
+sed 's/$/\r/' "$T/legacy/media/startup.nsh" > "$T/startup-0350.nsh"
+
+UPDATE_KEY="$T/key.pem" LEGACY_EFI="$T/stormbootx-0350.efi" \
+    LEGACY_STARTUP="$T/startup-0350.nsh" \
+    "$ROOT/tests/net-ovmf.sh" "$T/stormbootx-testkey.efi" "$PAYLOAD"

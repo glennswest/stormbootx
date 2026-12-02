@@ -1602,6 +1602,17 @@ ISO this way under OVMF, with a decoy ESP mapped before the CD. `old` is
 EdkShellBinPkg's `Shell_Full.efi` from edk2-stable201811, fetched and checked
 against its pinned SHA-256.
 
+The one-medium rule uses `exit /b` after the first agent returns (#263).
+The script does not keep a shell variable: the X9's AMI Shell preserved the
+old `stormbootx_started=yes` guard across power cycles, so the old script
+could skip every medium. A signed self-update includes `startup.nsh` and
+replaces it before restarting; `tests/update-ovmf.sh` checks a v0.35.0
+agent taking that update and both OVMF shells starting the updated stick
+with the stale guard still in the variable store. A stick already stopped
+at `Shell>` must start the agent once with
+`fs0:\EFI\BOOT\BOOTX64.EFI` (use the stick's mapped `fsN`) to run its
+signed update; it does not need to be re-flashed.
+
 Output
 defaults to `tmp/images` in the checkout, which in an `sc-build` is the job's own
 drive and is deleted with it. Nothing is kept.
