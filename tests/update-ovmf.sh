@@ -42,7 +42,10 @@ mkdir "$T/legacy"
 LEGACY_REF=ee2943e9b087cf635d08216a7861f0920f0155ed
 if ! git -C "$ROOT" rev-parse -q --verify refs/tags/v0.35.0 >/dev/null ||
    ! git -C "$ROOT" cat-file -e "${LEGACY_REF}^{commit}" 2>/dev/null; then
-    git -C "$ROOT" fetch --no-tags origin tag v0.35.0
+    # sc-build's checkout has no `origin` remote and no tags: fetch the
+    # tag from the repository by URL, as build-stormdist.sh does.
+    git -C "$ROOT" fetch --no-tags "${STORMBOOTX_REPO:-https://github.com/glennswest/stormbootx}" \
+        "refs/tags/v0.35.0:refs/tags/v0.35.0"
 fi
 [[ $(git -C "$ROOT" rev-parse 'v0.35.0^{}') == "$LEGACY_REF" ]] \
     || { say "FAIL: v0.35.0 is not $LEGACY_REF"; exit 1; }

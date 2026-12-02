@@ -10,6 +10,7 @@
 
 ### Tests
 - #263: the OVMF shell suite checks a stale guard and two media with both EFI Shell versions. The signed-update suite builds the v0.35.0 binary, updates its stick to this release, then boots that stick through both shells with the stale guard still present.
+- #263: `update-ovmf.sh` fetches the v0.35.0 tag from the repository's URL: sc-build's checkout has no `origin` remote, and the first full build of v0.47.2 stopped there (exit 128).
 
 ## [v0.47.1] — 2026-12-01
 
