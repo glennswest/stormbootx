@@ -12,7 +12,7 @@
 ### Tests
 - #219: net-ovmf `ebs` expects `the handoff row done on 1 screen(s), a serial line at io 0x3f8 (` and the serial line after ExitBootServices, and prints the frame as a PNG. `src/spcr.rs`'s host tests (SPCR through the XSDT and the RSDT, MMIO and missing tables refused, PNP0501 UIDs).
 
-## [v0.50.0] — 2026-12-02
+## [v0.50.0] — 2026-12-02 (not tagged: shipped as v0.50.1)
 
 ### Added
 - #191: of several local disks whose ESP carries `BOOTX64.EFI`, the one with a stormcos pallet in its GPT boots (and `auto` asks about it); before, the first in the firmware's handle order did, so a stale disk with another OS's ESP could boot instead of the install (stormuefi#70 made this pick decide the install). Every candidate is named on the console with the chosen one marked. Two stormcos disks are still taken in handle order, said on the console.
