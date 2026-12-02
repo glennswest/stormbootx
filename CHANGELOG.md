@@ -3,6 +3,14 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+## [v0.50.1] — 2026-12-02
+
+### Fixed
+- #219: the panel's last frame after the handoff no longer reads as a freeze. At `EXIT_BOOT_SERVICES`, after every driver's handler, the handoff row is written straight into the framebuffer as done (`every ExitBootServices handler returned; the kernel has the machine`), beside the green line. The `BEFORE_EXIT_BOOT_SERVICES` row only shows on UEFI 2.8 firmware: C2NR0Q2's capture on 2026-11-26 had the green line, so the kernel had the machine, under a row still saying `EFI stub: Loaded initrd` and a stopped clock, which was taken for a freeze. The arm line names the screens the row is ready for.
+
+### Tests
+- #219: net-ovmf `ebs` expects `the handoff row done on 1 screen(s)` and prints the frame after ExitBootServices as a PNG.
+
 ## [v0.50.0] — 2026-12-02
 
 ### Added
