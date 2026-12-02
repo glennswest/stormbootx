@@ -386,7 +386,9 @@ truncate -s $((135168 * 512)) "$G/dev/sdz"
 echo "start=2048, size=131072, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B" | sfdisk --quiet --label gpt "$G/dev/sdz"
 truncate -s $((409600 * 512)) "$G/dev/sdz"
 echo 409600 > "$G/sys/block/sdz/size"; echo 512 > "$G/sys/block/sdz/queue/logical_block_size"
-sfdisk --verify "$G/dev/sdz" 2>&1 | grep -q "135167" || die "[gpt] the test stick's GPT is not misplaced to begin with"
+# Captured first: under pipefail, grep -q's early exit would SIGPIPE sfdisk.
+v=$(sfdisk --verify "$G/dev/sdz" 2>&1 || true); printf '%s\n' "$v" | sed 's/^/  | /'
+grep -q "135167" <<<"$v" || die "[gpt] the test stick's GPT is not misplaced to begin with"
 parts=$(sfdisk --dump "$G/dev/sdz" | grep 'start=')
 gbefore=$(sha256sum < "$G/dev/sdz")
 stick gptdry 0 --dry-run --esp "$O" --disk sdz --sys "$G/sys" --dev "$G/dev" -- \
@@ -394,7 +396,7 @@ stick gptdry 0 --dry-run --esp "$O" --disk sdz --sys "$G/sys" --dev "$G/dev" -- 
 [[ "$(sha256sum < "$G/dev/sdz")" == "$gbefore" ]] || die "[gptdry] the stick changed"
 stick gpt 0 --esp "$O" --disk sdz --sys "$G/sys" --dev "$G/dev" -- \
     "gpt    : sdz: moved the backup GPT header from LBA 135167 to 409599, the stick's end"
-v=$(sfdisk --verify "$G/dev/sdz" 2>&1); printf '%s\n' "$v" | sed 's/^/  | /'
+v=$(sfdisk --verify "$G/dev/sdz" 2>&1 || true); printf '%s\n' "$v" | sed 's/^/  | /'
 grep -q "No errors detected" <<<"$v" && ! grep -q "135167" <<<"$v" || die "[gpt] sfdisk still finds the GPT wrong"
 [[ "$(sfdisk --dump "$G/dev/sdz" | grep 'start=')" == "$parts" ]] || die "[gpt] the partition changed"
 stick gptagain 0 --esp "$O" --disk sdz --sys "$G/sys" --dev "$G/dev" -- \
