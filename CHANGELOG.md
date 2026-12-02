@@ -7,9 +7,10 @@
 
 ### Fixed
 - #219: the panel's last frame after the handoff no longer reads as a freeze. At `EXIT_BOOT_SERVICES`, after every driver's handler, the handoff row is written straight into the framebuffer as done (`every ExitBootServices handler returned; the kernel has the machine`), beside the green line. The `BEFORE_EXIT_BOOT_SERVICES` row only shows on UEFI 2.8 firmware: C2NR0Q2's capture on 2026-11-26 had the green line, so the kernel had the machine, under a row still saying `EFI stub: Loaded initrd` and a stopped clock, which was taken for a freeze. The arm line names the screens the row is ready for.
+- #219: the same moment on the serial console: `handoff : every ExitBootServices handler returned; the kernel has the machine`, written to the UART by port I/O (x86), found from the ACPI SPCR (what the OS's console uses), else from a serial device's `Acpi(PNP0501, UID)`. C2NR0Q2's serial (2026-12-02, v0.46.1) carried the guard's arm line and then stormuefi's, never `ExitBootServices called`: its firmware does not signal the UEFI 2.8 group, so nothing on the serial said the handoff happened. The arm line names the port and its source. `src/spcr.rs` is host-tested.
 
 ### Tests
-- #219: net-ovmf `ebs` expects `the handoff row done on 1 screen(s)` and prints the frame after ExitBootServices as a PNG.
+- #219: net-ovmf `ebs` expects `the handoff row done on 1 screen(s), a serial line at io 0x3f8 (` and the serial line after ExitBootServices, and prints the frame as a PNG. `src/spcr.rs`'s host tests (SPCR through the XSDT and the RSDT, MMIO and missing tables refused, PNP0501 UIDs).
 
 ## [v0.50.0] — 2026-12-02
 

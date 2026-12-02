@@ -41,6 +41,16 @@ use uefi_raw::{Event, Guid, Status, guid};
 /// `EFI_EVENT_GROUP_BEFORE_EXIT_BOOT_SERVICES` (UEFI 2.8).
 const BEFORE_EBS: Guid = guid!("8be0e274-3970-4b44-80c5-1ab9502f3bfc");
 const DEVICE_PATH: Guid = guid!("09576e91-6d3f-11d2-8e39-00a0c969723b");
+#[cfg(target_arch = "x86_64")]
+const SERIAL_IO: Guid = guid!("bb25cf6f-f1d4-11d2-9a0c-0090273fc1fd");
+#[cfg(target_arch = "x86_64")]
+const ACPI2: Guid = guid!("8868e871-e4f1-11d3-bc22-0080c7c3b81e");
+#[cfg(target_arch = "x86_64")]
+const ACPI1: Guid = guid!("eb9d2d30-2d88-11d3-9a16-0090273fc14d");
+/// The serial line at `EXIT_BOOT_SERVICES`, by port I/O (#219): on firmware
+/// before UEFI 2.8 the only serial word about the handoff.
+#[cfg(target_arch = "x86_64")]
+const DONE_SERIAL: &str = "handoff     : every ExitBootServices handler returned; the kernel has the machine\r\n";
 /// Watchdog codes up to 0xFFFF are the firmware's.
 const WATCHDOG_CODE: u64 = 0x1_0219;
 /// The line painted at ExitBootServices: pixels high, and 0x00RRGGBB green,
@@ -62,6 +72,9 @@ struct Guard {
     /// The same row marked done, saying `DONE_ROW`, poked in at
     /// `EXIT_BOOT_SERVICES` (#219).
     done: Vec<crate::ui::Mark>,
+    /// The serial console's UART as an I/O port, and how it was found, for
+    /// `DONE_SERIAL` at `EXIT_BOOT_SERVICES` (#219; x86 only).
+    uart: Option<(u16, &'static str)>,
     /// `ConOut` itself when the panel does not hold it.
     conout: *mut SimpleTextOutputProtocol,
     line: Vec<u16>,
@@ -147,6 +160,7 @@ pub fn arm() {
         serials,
         marks,
         done,
+        uart: uart(),
         conout,
         line: ucs2(&alloc::format!("{SAID}\r\n")),
         fb: framebuffer(),
@@ -183,8 +197,12 @@ pub fn arm() {
         (s, Status::SUCCESS) => alloc::format!("watchdog {s} s until ExitBootServices"),
         (s, st) => alloc::format!("watchdog {s} s refused ({st:?})"),
     };
+    let serial = match g.uart {
+        Some((port, from)) => alloc::format!(", a serial line at io {port:#x} ({from})"),
+        None => alloc::string::String::new(),
+    };
     let marks = match (before, at) {
-        (Status::SUCCESS, Status::SUCCESS) => alloc::format!("ExitBootServices marked (a console line before, {fb} after the drivers)"),
+        (Status::SUCCESS, Status::SUCCESS) => alloc::format!("ExitBootServices marked (a console line before, {fb}{serial} after the drivers)"),
         (b, a) => alloc::format!("ExitBootServices not fully marked (before: {b:?}, after: {a:?})"),
     };
     if before != Status::SUCCESS {
@@ -244,6 +262,12 @@ unsafe extern "efiapi" fn at_ebs(_: Event, _: *mut c_void) {
         return;
     }
     let Some(g) = guard() else { return };
+    #[cfg(target_arch = "x86_64")]
+    {
+        if let Some((port, _)) = g.uart {
+            unsafe { uart_write(port, DONE_SERIAL.as_bytes()) };
+        }
+    }
     // The handoff row first, whatever the firmware's UEFI revision: the
     // `BEFORE_EXIT_BOOT_SERVICES` row never shows on firmware older than
     // UEFI 2.8 (C2NR0Q2 on 2026-11-26: the green line, and the row still at
@@ -256,6 +280,87 @@ unsafe extern "efiapi" fn at_ebs(_: Event, _: *mut c_void) {
     for y in h - BAND..h {
         for x in 0..w {
             unsafe { ptr::write_volatile(px.add(y * stride + x), GREEN) };
+        }
+    }
+}
+
+/// The serial console's UART as an I/O port (#219): the ACPI SPCR's, else a
+/// serial device's `Acpi(PNP0501, UID)` (`spcr.rs`). Read at `arm`, while
+/// boot services last.
+#[cfg(target_arch = "x86_64")]
+fn uart() -> Option<(u16, &'static str)> {
+    let st = uefi::table::system_table_raw()?;
+    let entries = unsafe {
+        let st = st.as_ref();
+        core::slice::from_raw_parts(st.configuration_table, st.number_of_configuration_table_entries)
+    };
+    // UEFI maps memory one to one: an ACPI table's address is a pointer.
+    let read = |a: u64, b: &mut [u8]| -> bool {
+        if a == 0 {
+            return false;
+        }
+        unsafe { ptr::copy_nonoverlapping(a as usize as *const u8, b.as_mut_ptr(), b.len()) };
+        true
+    };
+    for g in [ACPI2, ACPI1] {
+        if let Some(e) = entries.iter().find(|e| e.vendor_guid == g) {
+            if let Some(p) = crate::spcr::spcr_io_port(e.vendor_table as u64, &read) {
+                return Some((p, "the ACPI SPCR"));
+            }
+        }
+    }
+    let handles = boot::locate_handle_buffer(SearchType::ByProtocol(&SERIAL_IO)).ok()?;
+    for h in handles.iter() {
+        let Some(dp) = crate::net::handle_protocol(h.as_ptr(), &DEVICE_PATH) else { continue };
+        if let Some(p) = crate::spcr::isa_uart_port(unsafe { device_path_bytes(dp as *const u8) }) {
+            return Some((p, "a serial device's Acpi(PNP0501) node"));
+        }
+    }
+    None
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn uart() -> Option<(u16, &'static str)> {
+    None
+}
+
+/// A device path's bytes up to and with its end node, at most 1 KiB.
+///
+/// # Safety
+/// `p` points at a device path the firmware installed.
+#[cfg(target_arch = "x86_64")]
+unsafe fn device_path_bytes(p: *const u8) -> &'static [u8] {
+    let mut len = 0usize;
+    while len + 4 <= 1024 {
+        let (ty, n) = unsafe { (*p.add(len), u16::from_le_bytes([*p.add(len + 2), *p.add(len + 3)]) as usize) };
+        if n < 4 {
+            break;
+        }
+        len += n;
+        if ty == 0x7f {
+            break;
+        }
+    }
+    unsafe { core::slice::from_raw_parts(p, len.min(1024)) }
+}
+
+/// Polled port I/O to a 16550, bounded per byte: no firmware is left to ask.
+///
+/// # Safety
+/// `port` is a 16550's base, as `uart` found it.
+#[cfg(target_arch = "x86_64")]
+unsafe fn uart_write(port: u16, bytes: &[u8]) {
+    for &b in bytes {
+        unsafe {
+            // Line status bit 5: the transmit holding register is empty.
+            for _ in 0..100_000 {
+                let lsr: u8;
+                core::arch::asm!("in al, dx", out("al") lsr, in("dx") port + 5, options(nomem, nostack, preserves_flags));
+                if lsr & 0x20 != 0 {
+                    break;
+                }
+            }
+            core::arch::asm!("out dx, al", in("dx") port, in("al") b, options(nomem, nostack, preserves_flags));
         }
     }
 }

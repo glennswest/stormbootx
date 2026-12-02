@@ -1295,9 +1295,10 @@ boot bridge "$host_cpu" "" ok good \
 BOOT_SMBIOS=tcp4probe:ebs BOOT_BAND=1 WAIT_FOR="tcp4probe   : past ExitBootServices" BOOT_SETTLE=1 \
 boot ebs "$host_cpu" "" ok good \
     "handoff     : watchdog 300 s until ExitBootServices; ExitBootServices marked (a console line before, a green line on the " \
-    " screen and the handoff row done on 1 screen(s) after the drivers)" \
+    " screen and the handoff row done on 1 screen(s), a serial line at io 0x3f8 (" \
     "tcp4probe   : calling ExitBootServices (SMBIOS OEM string tcp4probe:ebs)" \
     "handoff     : ExitBootServices called by the bootloader; the drivers stop their devices, the kernel is next" \
+    "handoff     : every ExitBootServices handler returned; the kernel has the machine" \
     "tcp4probe   : past ExitBootServices" \
     "band        : green along the bottom" \
     "not:ExitBootServices refused four times"

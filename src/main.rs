@@ -90,6 +90,8 @@ mod ui;
 mod sha256;
 mod smbios;
 mod sntp;
+#[cfg(target_arch = "x86_64")]
+mod spcr;
 mod universal;
 mod wipe;
 
