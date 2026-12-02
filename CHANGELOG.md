@@ -3,8 +3,14 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
-### 2026-11-28
-- **fix:** #266–#269: host `cargo test --locked` and `cargo check --locked --all-targets` use `std` for the four UEFI binaries on Linux; UEFI targets keep `no_std`, their allocator and panic handler.
+## [v0.47.1] — 2026-12-01
+
+### Fixed
+- #263: the EFI Shell fallback starts the first stormbootx medium without a persistent shell guard. After that agent returns, `exit /b` stops the script before a second medium. A stale `stormbootx_started=yes` from an older stick cannot suppress the updated script.
+- #266–#269: host `cargo test --locked` and `cargo check --locked --all-targets` use `std` for the four UEFI binaries on Linux; UEFI targets keep `no_std`, their allocator and panic handler.
+
+### Tests
+- #263: the OVMF shell suite checks a stale guard and two media with both EFI Shell versions. The signed-update suite builds the v0.35.0 binary, updates its stick to this release, then boots that stick through both shells with the stale guard still present.
 
 ## [v0.47.0] — 2026-11-28
 
