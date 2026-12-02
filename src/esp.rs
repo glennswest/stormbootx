@@ -209,6 +209,8 @@ pub fn has_pallets<D: Disk>(disk: &mut D, block_size: u32) -> Result<bool, Error
 /// then never wins over the stormcos install. Two stormcos disks are not
 /// told apart here (stormuefi ranks the disk it was started from first,
 /// stormuefi#70), so the caller names every candidate. `None` when empty.
+// espprobe includes this file by path and picks no local disk.
+#[allow(dead_code)]
 pub fn pick_local(pallets: &[bool]) -> Option<usize> {
     pallets.iter().position(|&p| p).or(if pallets.is_empty() { None } else { Some(0) })
 }
