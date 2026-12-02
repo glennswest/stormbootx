@@ -202,6 +202,17 @@ pub fn has_pallets<D: Disk>(disk: &mut D, block_size: u32) -> Result<bool, Error
     Ok(found)
 }
 
+/// Which local disk boots when more than one carries an ESP with a
+/// bootloader (#191): the first, in firmware handle order, whose GPT holds a
+/// stormcos pallet, else the first. `pallets[i]` is disk `i`'s
+/// `has_pallets` (unreadable is `false`). A stale disk with another OS's ESP
+/// then never wins over the stormcos install. Two stormcos disks are not
+/// told apart here (stormuefi ranks the disk it was started from first,
+/// stormuefi#70), so the caller names every candidate. `None` when empty.
+pub fn pick_local(pallets: &[bool]) -> Option<usize> {
+    pallets.iter().position(|&p| p).or(if pallets.is_empty() { None } else { Some(0) })
+}
+
 /// Every entry of the primary GPT, used or not, to `each` (1-based number,
 /// the entry's bytes), then the entry array's CRC: an `Err` means whatever
 /// `each` saw must be thrown away.
@@ -1245,6 +1256,17 @@ mod tests {
             assert_eq!(fat.read_at(&mut img.disk, &e, len + 9, &mut buf, &mut hint), Ok(0));
         }
         assert_eq!(fat.read_at(&mut img.disk, &efi, 0, &mut [0u8; 4], &mut Hint::default()), Err(Error::NotAFile));
+    }
+
+    #[test]
+    fn the_local_disk_with_a_pallet_wins() {
+        // #191: handle order decides only among equals.
+        assert_eq!(pick_local(&[]), None);
+        assert_eq!(pick_local(&[false]), Some(0));
+        assert_eq!(pick_local(&[false, true]), Some(1));
+        assert_eq!(pick_local(&[true, true]), Some(0));
+        assert_eq!(pick_local(&[false, false, true, false]), Some(2));
+        assert_eq!(pick_local(&[false, false]), Some(0));
     }
 
     #[test]

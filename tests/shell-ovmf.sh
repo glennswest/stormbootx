@@ -25,6 +25,12 @@
 # \EFI\BOOT\BOOTX64.EFI, the installed disk. stormbootx falls through (no
 # network) and must start that file itself rather than return to the shell.
 #
+# STALE_DISK=1 (#191), with LOCAL_EFI: a second fixed disk, on an earlier
+# PCI slot, whose ESP carries a bootloader of another OS (no stormcos
+# pallet), and the installed disk gains a pallet partition. stormbootx must
+# name both and take the installed one: `2 disks carry`, its `->` line the
+# one with `stormcos pallets`, and LOCAL_EFI must run. The stale file is not
+# an EFI image, so starting it would fail visibly.
 # STALE_GUARD=1 (#263): the old guard already set in the variable store.
 # MEDIA_DISK=1 boots a writable GPT stick as the media instead of an ISO, so
 # a signed update can be checked through the shell as well as by direct boot.
@@ -100,12 +106,29 @@ if [[ -n "${LOCAL_EFI:-}" ]]; then
     mmd -i "$W/local-esp.img" ::/EFI ::/EFI/BOOT
     mcopy -i "$W/local-esp.img" "$LOCAL_EFI" ::/EFI/BOOT/BOOTX64.EFI
     truncate -s 10M "$W/local.img"
-    sfdisk --quiet --label gpt "$W/local.img" <<EOF
-start=2048, size=16384, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
-EOF
+    # A stormcos pallet's GPT type (esp.rs PALLET_TYPE) with STALE_DISK.
+    pallet=
+    [[ -z "${STALE_DISK:-}" ]] || pallet="start=18432, size=1024, type=A324B90E-CED9-4019-B338-7A5B98E1B7D2"
+    printf '%s\n' "start=2048, size=16384, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B" "$pallet" \
+        | sed '/^$/d' | sfdisk --quiet --label gpt "$W/local.img"
     dd if="$W/local-esp.img" of="$W/local.img" bs=1M seek=1 conv=notrunc status=none
     ldisk=(-drive if=none,id=ld,format=raw,file="$W/local.img"
            -device virtio-blk-pci,drive=ld,addr=0x7,bootindex=2)
+    if [[ -n "${STALE_DISK:-}" ]]; then
+        truncate -s 8M "$W/stale-esp.img"
+        mkfs.fat -n STALEESP "$W/stale-esp.img" >/dev/null
+        mmd -i "$W/stale-esp.img" ::/EFI ::/EFI/BOOT
+        printf 'another OS: never started by stormbootx (#191)\n' > "$W/stale.efi"
+        mcopy -i "$W/stale-esp.img" "$W/stale.efi" ::/EFI/BOOT/BOOTX64.EFI
+        truncate -s 10M "$W/stale.img"
+        echo "start=2048, size=16384, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B" \
+            | sfdisk --quiet --label gpt "$W/stale.img"
+        dd if="$W/stale-esp.img" of="$W/stale.img" bs=1M seek=1 conv=notrunc status=none
+        ldisk+=(-drive if=none,id=stale,format=raw,file="$W/stale.img"
+                -device virtio-blk-pci,drive=stale,addr=0x3)
+    fi
+elif [[ -n "${STALE_DISK:-}" ]]; then
+    die "STALE_DISK needs LOCAL_EFI"
 fi
 
 # Mappings follow device-path order, so the PCI slot decides which is fs0.
@@ -204,6 +227,16 @@ fi
 # (#263). Only SECOND_CD's returns: elsewhere the shell's own fixed disk is
 # the local disk the fall-through starts (its BOOTX64.EFI is the shell).
 [[ -n "${SECOND_CD:-}" ]] && set -- "$@" "to the EFI Shell in 30 s (a key returns now): " "startup.nsh: stormbootx on fs"
+if [[ -n "${STALE_DISK:-}" ]]; then
+    set -- "$@" "disks carry \\EFI\\BOOT\\BOOTX64.EFI; taking the one carrying a stormcos install:"
+    cands=$(grep -E '^ +(->|  ) disk [0-9]+ \(' "$W/console.txt" | head -2 || true)
+    say "candidates:"; printf '%s\n' "$cands" | sed 's/^/  | /'
+    # The stale disk must come first in the firmware's order, or handle
+    # order alone would have picked right and this proves nothing.
+    { printf '%s\n' "$cands" | sed -n 1p | grep -qE '^ +   disk .*BOOTX64\.EFI \([0-9]+ bytes\)$' &&
+      printf '%s\n' "$cands" | sed -n 2p | grep -qE '^ +-> disk .*, stormcos pallets$'; } \
+        || { say "the stale disk first, then the chosen pallet disk: not so"; fail=1; }
+fi
 for want in "startup.nsh: starting stormbootx from" "$@"; do
     if grep -qF -- "$want" "$W/console.txt"; then
         say "found: $want"

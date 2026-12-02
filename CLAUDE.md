@@ -56,6 +56,7 @@ sc-build 'cargo build --release --target x86_64-unknown-uefi && mkdir -p t && \
   STALE_GUARD=1 LAYOUT=cd-last tests/shell-ovmf.sh t/s.iso old "media       : shelltest" && \
   STALE_GUARD=1 LAYOUT=cd-last tests/shell-ovmf.sh t/s.iso ovmf "media       : shelltest" && \
   LOCAL_EFI=$R/tcp4probe.efi LIMIT=120 tests/shell-ovmf.sh t/s.iso old "from the local disk" "handing over to the local disk" "EFI\BOOT lists" && \
+  STALE_DISK=1 LOCAL_EFI=$R/tcp4probe.efi LIMIT=120 tests/shell-ovmf.sh t/s.iso ovmf "from the local disk" "handing over to the local disk" "EFI\BOOT lists" && \
   SECOND_CD=1 SCREEN_PNG=1 LIMIT=180 tests/shell-ovmf.sh t/s.iso old "returning to what started it" && \
   SECOND_CD=1 LIMIT=180 tests/shell-ovmf.sh t/s.iso ovmf "returning to what started it" && \
   STALE_GUARD=1 SECOND_CD=1 LIMIT=180 tests/shell-ovmf.sh t/s.iso old "returning to what started it" && \
