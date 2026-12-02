@@ -376,9 +376,18 @@ then.
       handoff row as done into each screen's linear framebuffer
       (`ui::raw_done`, `Mark::poke`: memory writes only), on any firmware.
       net-ovmf `ebs` expects the arm line's `the handoff row done on 1
-      screen(s)` and prints the frame as a PNG. Left: the next C2NR0Q2 (or
-      forge1, server8) capture showing the done row, and the serial past
-      driver binding.
+      screen(s)` and prints the frame as a PNG. The serial past driver
+      binding is proven on metal: C2NR0Q2's console of install
+      C2NR0Q2-1796216787 (2026-12-02, v0.46.1, rustnic with mlx5) runs from
+      `binding the platform's own drivers first` through the claim,
+      `RESULT: image attached`, the guard's arm line and stormuefi into the
+      kernel's command line. It has no `ExitBootServices called` line (the
+      R230 does not signal the 2.8 group), so the serial said nothing about
+      the handoff either: v0.50.1 also writes `handoff : every
+      ExitBootServices handler returned; the kernel has the machine` to the
+      UART by port I/O at `EXIT_BOOT_SERVICES` (`src/spcr.rs`: the SPCR's
+      I/O port, else a serial device's `Acpi(PNP0501, UID)`). Left: a metal
+      capture with the done row and that serial line.
 
       **2026-11-15, the master:** no freeze. A RAM-only maint boot of serial
       15 on C2NR0Q2 showed the same screen (`Loaded initrd`, bar at 188 MiB,
