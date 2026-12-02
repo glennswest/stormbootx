@@ -158,7 +158,17 @@ STORMNIC_MLX5_REPO="https://github.com/glennswest/stormnic-mlx5.git"
 # group (PDDR troubleshooting/operation/last link-down/module monitors and
 # latched flags, PTYS, PAOS, PPLM raw, PMLP), all read-only ACCESS_REG
 # queries. A linked port stays one line. Contains 9d86045. The same IDs.
-STORMNIC_MLX5_REF="d11b572f6bd5dede303a2b8894fad28af0f89205"
+# 343c359 (#250): stormnic-mlx5#19: the SNP child published and withdrawn all
+# or nothing, kept (never freed) while a consumer holds its SNP, a failed
+# BY_CHILD_CONTROLLER open fails Start, the ExitBootServices event made
+# before the child, WaitForPacket's notify reads the receive CQ only (no
+# firmware command in a notify); #18: MANAGE_PAGES pages kept, not freed,
+# when the command times out; #22: Cmdq/Eth DMA buffers all or none,
+# optional register reads refused quietly, the FEC judged after the link
+# wait at the running speed; #21: the PPLM 25G and 50G FEC admins set as a
+# pair. The same IDs. Driver sha256 c84ea2f0… (its repro-check). Not yet on
+# a card: a rustnic boot of C2NR0Q2 or forge1 leasing over mlx5 is the proof.
+STORMNIC_MLX5_REF="343c35935c4c1830b785875a8cd40392913524ef"
 STORMNIC_E1000E_REPO="https://github.com/glennswest/stormnic-e1000e.git"
 # d0bc5ec (v0.1.0, #70, stormnic-e1000e#1): SNP for the 82574L and the PCH
 # 82579/I217/I218/I219, 67 device IDs listed from pci.ids 2026.11.06
