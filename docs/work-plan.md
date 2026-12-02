@@ -364,6 +364,21 @@ then.
       rebuilds a terminal. A hang after ExitBootServices needs a BMC
       watchdog the OS takes over, which is a question for the owner on
       #219.
+      **2026-12-02 (v0.50.1, 6be5e34):** C2NR0Q2's 2026-11-26 capture
+      (`/var/lib/stormcentral/console/C2NR0Q2-20261126-173556-before-hard-off.png`,
+      v0.43.0) has the green line along the bottom: every ExitBootServices
+      handler had returned and the kernel had the machine. The row above
+      still read `[ .. ] handoff  EFI stub: Loaded initrd …` over a stopped
+      clock, because the R230's firmware does not signal the UEFI 2.8
+      `BEFORE_EXIT_BOOT_SERVICES` group, so the guard's row never showed.
+      That frame is what was read as a freeze on 11-26 (server8 ran v0.35.0,
+      no guard; both boots were #265's clone claim). Now `at_ebs` writes the
+      handoff row as done into each screen's linear framebuffer
+      (`ui::raw_done`, `Mark::poke`: memory writes only), on any firmware.
+      net-ovmf `ebs` expects the arm line's `the handoff row done on 1
+      screen(s)` and prints the frame as a PNG. Left: the next C2NR0Q2 (or
+      forge1, server8) capture showing the done row, and the serial past
+      driver binding.
 
       **2026-11-15, the master:** no freeze. A RAM-only maint boot of serial
       15 on C2NR0Q2 showed the same screen (`Loaded initrd`, bar at 188 MiB,
