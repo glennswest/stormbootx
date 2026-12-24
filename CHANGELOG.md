@@ -3,6 +3,14 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+## [v0.50.2] — 2026-12-24
+
+### Fixed
+- #286: a DHCP lease whose router is `0.0.0.0` (or any other address no packet can be sent to) no longer panics the boot. smoltcp asserts that a next hop is unicast, so the first packet off the subnet stopped the machine, an answer to an incoming one included: server1 and server7, 2026-12-24, on the ConnectX-3's lease. Such a router now counts as none, in the route, the next hop and the ARP requests, and the lease line says so: `nic 1: leased 192.168.16.113/20, no router (DHCP offers 0.0.0.0, which is no address)`. A connection or datagram goes out of a NIC whose lease has a way to its destination, and one that has none is not waited on (`no route to … (its lease has no router)`).
+
+### Tests
+- #286: ping-ovmf `norouter` (one NIC, router 0.0.0.0, the engine and a second pinger off the subnet: pings answered, no panic) and net-ovmf `norouter` (two NICs, the second's router 0.0.0.0: the image boots over the first). `tests/dhcp-peer.py --router`, `--far-ping`.
+
 ## [v0.50.1] — 2026-12-02
 
 ### Fixed

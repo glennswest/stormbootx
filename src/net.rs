@@ -390,6 +390,7 @@ impl Device for SnpDevice {
 struct Lease {
     address: [u8; 4],
     prefix: u8,
+    /// The router, when the lease names a usable one (`usable_router`, #286).
     router: Option<[u8; 4]>,
     /// The DHCP message the lease came from, header onwards (#23).
     reply: Option<Vec<u8>>,
@@ -514,6 +515,14 @@ impl Nic {
         self.dev.tx.send(frame.to_vec());
     }
 
+    /// Whether this NIC's lease has a way to `dest`: on its subnet, or
+    /// through its router. Without one no packet can leave (#286).
+    fn reaches(&self, dest: [u8; 4]) -> bool {
+        self.lease
+            .as_ref()
+            .is_some_and(|l| crate::dnsname::next_hop(l.address, l.prefix, l.router, dest).is_some())
+    }
+
     /// Why the lease's MTU is what it is, for the lease line (#165).
     fn mtu_reason(&self, offered: Option<u32>) -> String {
         match offered {
@@ -606,15 +615,22 @@ impl Nic {
         let _busy = Polling::enter();
         self.iface.poll(now, &mut self.dev, &mut self.sockets);
         self.serve(now, addrs);
+        // A router that is no address, for the lease line (#286).
+        let mut bad_router = None;
         let event = match self.sockets.get_mut::<dhcpv4::Socket>(self.dhcp).poll() {
             None => return,
             Some(dhcpv4::Event::Deconfigured) => None,
-            Some(dhcpv4::Event::Configured(c)) => Some(Lease {
-                address: c.address.address().octets(),
-                prefix: c.address.prefix_len(),
-                router: c.router.map(|r| r.octets()),
-                reply: c.packet.map(|p| p.into_inner().to_vec()),
-            }),
+            Some(dhcpv4::Event::Configured(c)) => {
+                let offered = c.router.map(|r| r.octets());
+                let router = crate::dnsname::usable_router(offered);
+                bad_router = offered.filter(|_| router.is_none());
+                Some(Lease {
+                    address: c.address.address().octets(),
+                    prefix: c.address.prefix_len(),
+                    router,
+                    reply: c.packet.map(|p| p.into_inner().to_vec()),
+                })
+            }
         };
         match event {
             Some(l) => {
@@ -661,7 +677,13 @@ impl Nic {
                         self.index,
                         ip_text(l.address),
                         l.prefix,
-                        l.router.map(|r| format!(" gw {}", ip_text(r))).unwrap_or_default(),
+                        match (l.router, bad_router) {
+                            (Some(r), _) => format!(" gw {}", ip_text(r)),
+                            (None, Some(b)) => {
+                                format!(", no router (DHCP offers {}, which is no address)", ip_text(b))
+                            }
+                            (None, None) => String::new(),
+                        },
                         self.link_mtu,
                         self.mtu_reason(offered)
                     );
@@ -1059,6 +1081,16 @@ fn leased_nic(n: &Net) -> Option<usize> {
         .or_else(|| n.order().into_iter().find(|&i| n.nics[i].lease.is_some()))
 }
 
+/// The NIC to send to `dest` from: `leased_nic`'s choice if its lease has a
+/// way there, else the first in order whose lease has (#286).
+fn nic_to(n: &Net, dest: [u8; 4]) -> Option<usize> {
+    let first = leased_nic(n);
+    first
+        .filter(|&i| n.nics[i].reaches(dest))
+        .or_else(|| n.order().into_iter().find(|&i| n.nics[i].reaches(dest)))
+        .or(first)
+}
+
 /// Whether any NIC holds a lease. Nothing waits for one here: the clock
 /// (#77) is set on a network that is already up, or not at all.
 pub fn leased() -> bool {
@@ -1193,7 +1225,7 @@ pub fn udp_exchange(
     mut accept: impl FnMut(&[u8]) -> bool,
 ) -> Result<(Vec<u8>, u64), String> {
     let n = net()?;
-    let i = leased_nic(n).ok_or("no NIC holds a lease")?;
+    let i = nic_to(n, server).ok_or("no NIC holds a lease")?;
     let local = local_port(&mut n.rng);
     let mut s = udp::Socket::new(
         udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], vec![0u8; 4096]),
@@ -1242,7 +1274,7 @@ pub fn udp_send(dest: [u8; 4], port: u16, frames: &[Vec<u8>], every_nic: bool, t
     let nics: Vec<usize> = if every_nic {
         (0..n.nics.len()).filter(|&i| n.nics[i].lease.is_some()).collect()
     } else {
-        leased_nic(n).into_iter().collect()
+        nic_to(n, dest).into_iter().collect()
     };
     let to = dest;
     let dest = (IpAddress::Ipv4(Ipv4Address::from(dest)), port);
@@ -1412,7 +1444,7 @@ impl TcpSocket {
                     }
                     _ => {
                         let others = n.nics.iter().enumerate().any(|(j, c)| {
-                            j != i && !tried[j] && c.lease.is_some()
+                            j != i && !tried[j] && c.reaches(remote)
                         });
                         // Past the deadline, `each` still lets this try have
                         // its own 5 s; a NIC tried in time keeps the rest.
@@ -1457,6 +1489,15 @@ impl TcpSocket {
                 }
                 if let Some(&i) = order.iter().find(|&&i| !tried[i] && n.nics[i].lease.is_some()) {
                     turned[i] = true;
+                    if !n.nics[i].reaches(remote) {
+                        // Not a wire to wait on: nothing could leave (#286).
+                        // Another NIC's reason, if there is one, says more.
+                        if last.is_empty() {
+                            last = format!("nic {i}: no route to {} (its lease has no router)", ip_text(remote));
+                        }
+                        tried[i] = true;
+                        continue;
+                    }
                     let local = local_port(&mut n.rng);
                     let nic = &mut n.nics[i];
                     nic.prime(remote);

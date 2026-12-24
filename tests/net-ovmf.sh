@@ -732,6 +732,9 @@ BOOT_DEADNICS=
 # forge1's forwards (F1_FWD) to slirp: 10.0.2.50 exists.
 BOOT_ROOTPATH=
 BOOT_FORGE1=
+# BOOT_ROUTER (#286): the router that peer's lease names; with it the peer also
+# pings from off the subnet.
+BOOT_ROUTER=
 # BOOT_FRESH=1 (#262): the fresh install's drives (`fresh_drives`) beside
 # the CD.
 BOOT_FRESH=
@@ -791,6 +794,7 @@ a=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); a.bind(("127.0.0.1",0))
 b=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); b.bind(("127.0.0.1",0))
 print(a.getsockname()[1], b.getsockname()[1])')
         [[ $BOOT_ROOTPATH == none ]] || rp=(--root-path "$BOOT_ROOTPATH")
+        [[ -z $BOOT_ROUTER ]] || rp+=(--router "$BOOT_ROUTER" --far-ping)
         : > "$W/peer.log"
         python3 "$ROOT/tests/dhcp-peer.py" "$gp" "$pp" "$W/peer.log" "${rp[@]}" &
         peerpid=$!
@@ -1420,6 +1424,18 @@ if [[ -s "$W/portal-forge1.iso" && -s "$W/portal-default.iso" ]]; then
     }
     say "[portal] one ISO ($(sha256sum < "$W/portal-forge1.iso" | cut -c1-16)…) booted into forge1 and into forge"
 fi
+
+# norouter (#286, server1): nic 1's lease names router 0.0.0.0 and a host off
+# its subnet pings it. smoltcp asserted on that router. The boot goes on over
+# nic 0, to the image.
+BOOT_ROOTPATH=none BOOT_ROUTER=0.0.0.0 BOOT_CONF="boot_port = off" BOOT_SYSLOG=off \
+boot norouter "$host_cpu" "" ok good \
+    "nic 1: leased 10.9.0.10/24, no router (DHCP offers 0.0.0.0, which is no address)" \
+    "claim       : boothost/default as 52:54:00:12:34:56 at 10.0.2.2:$PORT" \
+    "blockio     : 96 MiB read in all" \
+    "is there a TCP/IP stack in this firmware" \
+    "not:[PANIC]" \
+    "not:no network boot"
 
 # portal-iscsi: a root path of someone else's (iPXE's iSCSI) is not a
 # portal: the medium's forge.

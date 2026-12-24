@@ -201,6 +201,15 @@ pub fn addresses(opt: &[u8]) -> impl Iterator<Item = [u8; 4]> + '_ {
     opt.chunks_exact(4).filter_map(first_dns)
 }
 
+/// The router a lease names, if it is an address a packet can be sent to
+/// (#286). microdns sent the X9 blades' second NIC `0.0.0.0`, and smoltcp
+/// asserts that a next hop is unicast: the first packet off the subnet, an
+/// answer to somebody else's included, stopped the machine in a panic. Such a
+/// router is no router.
+pub fn usable_router(offered: Option<[u8; 4]>) -> Option<[u8; 4]> {
+    offered.filter(|r| r[0] != 0 && r[0] != 127 && r[0] < 224)
+}
+
 /// The next hop to `dest` from an interface at `addr/prefix`: `dest` itself
 /// on the same subnet, else the router (#168). None for a multicast or
 /// broadcast address, or off the subnet with no router: no ARP is asked for.
@@ -689,6 +698,22 @@ mod tests {
         assert_eq!(next_hop(me, 20, gw, [192, 168, 31, 255]), None);
         assert_eq!(next_hop(me, 24, gw, [192, 168, 17, 5]), gw);
         assert_eq!(next_hop([10, 0, 2, 15], 24, Some([10, 0, 2, 2]), [10, 0, 2, 3]), Some([10, 0, 2, 3]));
+    }
+
+    #[test]
+    fn a_router_that_is_no_address_is_no_router() {
+        assert_eq!(usable_router(None), None);
+        assert_eq!(usable_router(Some([192, 168, 16, 1])), Some([192, 168, 16, 1]));
+        // microdns's answer for server1b and server7b, 2026-12-24.
+        assert_eq!(usable_router(Some([0; 4])), None);
+        assert_eq!(usable_router(Some([255; 4])), None);
+        assert_eq!(usable_router(Some([224, 0, 0, 1])), None);
+        assert_eq!(usable_router(Some([127, 0, 0, 1])), None);
+        // server7b: forge on g16 is on the link, stormcentral on g8 is not reached.
+        let me = [192, 168, 16, 113];
+        let r = usable_router(Some([0; 4]));
+        assert_eq!(next_hop(me, 20, r, [192, 168, 31, 202]), Some([192, 168, 31, 202]));
+        assert_eq!(next_hop(me, 20, r, [192, 168, 8, 170]), None);
     }
 
     #[test]

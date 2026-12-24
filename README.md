@@ -894,6 +894,11 @@ frames through the SNP, padded to 60, once per address per lease. smoltcp
 caches any ARP reply aimed at its address, so the answers fill its cache and
 nothing waits for them.
 
+**A router that is no address (#286).** A lease whose router is `0.0.0.0`
+counts as having none, and its line says so. That NIC reaches its own subnet
+only; a connection off it goes out of a NIC whose lease has a router, or fails
+with `no route to … (its lease has no router)`.
+
 **Where the time goes (#168).** Every boot prints one line before its result
 with the time each step took, from the banner (net-ovmf's shipped boot,
 OVMF under KVM):
