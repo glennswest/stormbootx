@@ -10,11 +10,16 @@ portal boots (#271).
 - `--tcp rst` answers every TCP SYN with a RST, so a claim fails at once;
   `--tcp drop` (the default) ignores it, so a connection on this NIC times
   out and another NIC is tried (a RST is an answer; stormbootx then stops).
+- `--router A.B.C.D`: option 3 names this router instead of 10.9.0.1; microdns
+  sent the X9 blades' second NIC `0.0.0.0` (#286).
+- `--far-ping`: from the lease on, an ICMP echo every 0.3 s from 10.77.0.9,
+  which is off the guest's subnet, so its answer needs a router (#286).
 - `--mtu N`: option 26, the interface MTU, in the offer and the ack (#165).
 - `--ping`: once the guest holds its lease, five ICMP echoes to 10.9.0.10,
   then `ping: N/5 replied` in the log and exit (#217).
 
-usage: dhcp-peer.py GUEST_PORT PEER_PORT LOG [--root-path TEXT] [--mtu N] [--tcp rst|drop] [--ping]
+usage: dhcp-peer.py GUEST_PORT PEER_PORT LOG [--root-path TEXT] [--mtu N] [--router IP]
+       [--tcp rst|drop] [--ping] [--far-ping]
 """
 import argparse, socket, struct, time
 
@@ -24,6 +29,8 @@ ap.add_argument("peer_port", type=int)
 ap.add_argument("log")
 ap.add_argument("--root-path")
 ap.add_argument("--mtu", type=int)
+ap.add_argument("--router", default="10.9.0.1")
+ap.add_argument("--far-ping", action="store_true")
 ap.add_argument("--tcp", choices=("rst", "drop"), default="drop")
 ap.add_argument("--ping", action="store_true")
 args = ap.parse_args()
@@ -61,7 +68,7 @@ def dhcp_reply(req, kind, guest_mac):
                         b"\0" * 4, GUEST_IP, ME_IP, b"\0" * 4, guest_mac + b"\0" * 10, b"", b"")
     opts = b"\x63\x82\x53\x63" + bytes([53, 1, kind]) + bytes([54, 4]) + ME_IP
     opts += bytes([51, 4]) + struct.pack("!I", 3600) + bytes([1, 4]) + socket.inet_aton("255.255.255.0")
-    opts += bytes([3, 4]) + ME_IP
+    opts += bytes([3, 4]) + socket.inet_aton(args.router)
     if args.root_path is not None:
         rp = args.root_path.encode()
         opts += bytes([17, len(rp)]) + rp
@@ -76,8 +83,12 @@ def dhcp_reply(req, kind, guest_mac):
 rp_note = " with root path %r" % args.root_path if args.root_path is not None else ""
 if args.mtu is not None:
     rp_note += ", MTU %d" % args.mtu
+if args.router != "10.9.0.1":
+    rp_note += ", router %s" % args.router
 guest_mac, leased, sent, replies, seq = None, None, 0, 0, 0
 next_ping = None
+far_sent, next_far = 0, 0.0
+FAR_IP = socket.inet_aton("10.77.0.9")
 deadline = time.time() + 900
 while time.time() < deadline:
     try:
@@ -130,6 +141,14 @@ while time.time() < deadline:
             elif proto == 1 and len(body) >= 8 and body[0] == 0 and p[12:16] == GUEST_IP:
                 replies += 1
                 log.write("ping: reply %d from 10.9.0.10 (seq %d)\n" % (replies, struct.unpack("!H", body[6:8])[0]))
+    if args.far_ping and leased and time.time() >= next_far:
+        far_sent += 1
+        icmp = struct.pack("!BBHHH", 8, 0, 0, 0x286, far_sent & 0xffff) + b"stormbootx#286 far ping"
+        icmp = icmp[:2] + struct.pack("!H", csum(icmp)) + icmp[4:]
+        send(guest_mac, 0x0800, ip(GUEST_IP, 1, icmp, src=FAR_IP))
+        if far_sent == 1:
+            log.write("far: echoes from 10.77.0.9, off the subnet, begin\n")
+        next_far = time.time() + 0.3
     if args.ping and next_ping and time.time() >= next_ping and sent < 5 and guest_mac:
         seq += 1
         sent += 1
