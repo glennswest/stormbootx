@@ -30,7 +30,14 @@
 //!   chain-loaded.
 //! - **Told.** Linux gets `StormBootUpdate` (`handoff.rs`): `serial:<n>`,
 //!   `trial:<n>:<start>`, `good:<n>`, or `failed:<n>`.
-//! - **Only where it can.** A read-only medium (an ISO on virtual media) is
+//! - **The sticks, when the medium cannot be written (#289).** Started from
+//!   an ISO (a BMC's virtual CD) or a RAM disk, the same signed release goes to every
+//!   other stormbootx stick in the machine that is older: the same checks,
+//!   canaries, trial and rollback, on that stick's own state. It is how a
+//!   stick with no NIC driver, or one too old to update itself, is brought up to
+//!   date with nobody at the machine. This boot then goes on; the stick's
+//!   trial starts when the machine boots from it.
+//! - **Only where it can.** With no such stick, a read-only medium is
 //!   skipped with one line, `update = off` pins a medium, and no `update =`
 //!   at all (media built by hand) checks nothing. A failure anywhere before
 //!   the swap leaves the medium as it was; nothing here stops a boot.
@@ -44,17 +51,18 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use uefi::boot::{self, LoadImageSource, ScopedProtocol};
+use uefi::boot::{self, LoadImageSource, ScopedProtocol, SearchType};
 use uefi::proto::device_path::build::{self, DevicePathBuilder};
 use uefi::proto::device_path::{DeviceSubType, DeviceType};
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::file::{
     Directory, File, FileAttribute, FileInfo, FileMode, FileSystemInfo, FileType, RegularFile,
 };
+use uefi::proto::media::block::BlockIO;
 use uefi::proto::media::fs::SimpleFileSystem;
 use uefi::proto::BootPolicy;
 use uefi::runtime::VariableAttributes;
-use uefi::{cstr16, CStr16, Handle, Status};
+use uefi::{cstr16, CStr16, Handle, Identify, Status};
 
 use crate::manifest::{self, Entry, Manifest, Setting, Start, State, Verdict};
 use crate::{bootrec, clock, config, handoff, net, sha256};
@@ -141,10 +149,7 @@ fn activate(vol: &mut Vol, path: &str) -> Result<(), String> {
     let bytes = vol
         .read(&efi_path(path), MAX_PAYLOAD + 1)?
         .ok_or_else(|| format!("{} is not there to name in the boot record", efi_path(path)))?;
-    let mut raw: [Option<Vec<u8>>; 2] = [None, None];
-    for (slot, file) in raw.iter_mut().zip(bootrec::SLOTS) {
-        *slot = vol.read(&efi_path(file), bootrec::MAX_RECORD + 1).ok().flatten();
-    }
+    let raw = raw_slots(vol);
     let slots = [
         raw[0].as_deref().and_then(|b| bootrec::parse(b, digest)),
         raw[1].as_deref().and_then(|b| bootrec::parse(b, digest)),
@@ -161,6 +166,35 @@ fn activate(vol: &mut Vol, path: &str) -> Result<(), String> {
         Some(r) if r == rec => Ok(()),
         _ => Err(format!("{file} did not read back as written")),
     }
+}
+
+/// Both boot record slots as they are on the medium.
+fn raw_slots(vol: &mut Vol) -> [Option<Vec<u8>>; 2] {
+    let mut raw: [Option<Vec<u8>>; 2] = [None, None];
+    for (slot, file) in raw.iter_mut().zip(bootrec::SLOTS) {
+        *slot = vol.read(&efi_path(file), bootrec::MAX_RECORD + 1).ok().flatten();
+    }
+    raw
+}
+
+/// The file `vol` would start stormbootx from (#289), for a medium that is not the
+/// one running: what the launcher picks (the newest record whose payload is
+/// there and matches its hash, else the older, else `SHIPPED`), or the
+/// bootloader itself on a medium with no launcher.
+fn would_start(vol: &mut Vol) -> String {
+    let raw = raw_slots(vol);
+    let slots = [
+        raw[0].as_deref().and_then(|b| bootrec::parse(b, digest)),
+        raw[1].as_deref().and_then(|b| bootrec::parse(b, digest)),
+    ];
+    for (path, want) in bootrec::order(&slots).into_iter().flatten() {
+        if let Ok(Some(b)) = vol.read(&efi_path(path), MAX_PAYLOAD + 1) {
+            if want.map_or(true, |w| digest(&b) == w) {
+                return path.to_string();
+            }
+        }
+    }
+    manifest::BOOTLOADER.to_string()
 }
 
 /// `stormboot/payload/*.efi` and `stormboot/stormbootx.efi` but `keep`: the
@@ -436,7 +470,72 @@ pub fn check(mac: Option<&str>) {
     }
 }
 
-/// `Err` is the console line for every outcome but a restart.
+/// Where releases are served, its address known.
+struct Served {
+    addr: [u8; 4],
+    port: u16,
+    host: String,
+    path: String,
+}
+
+impl Served {
+    /// Look `host` up. A name is asked at the lease's DNS server, and this
+    /// runs straight after `net::up`, before anything has waited for DHCP
+    /// (#148).
+    fn find(host: &str, port: u16, path: &str, stated_dns: Option<[u8; 4]>) -> Result<Served, String> {
+        if config::parse_ipv4(host).is_none() && !net::wait_lease(LEASE_SECS) {
+            return Err(format!("no lease after {LEASE_SECS} s to look up {host}; not checked"));
+        }
+        let lease = net::leased_reply().unwrap_or_default();
+        let addr = clock::lookup_with(host, &lease, || stated_dns)?;
+        let host = if port == 80 { host.to_string() } else { format!("{host}:{port}") };
+        Ok(Served { addr, port, host, path: path.to_string() })
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}{}", self.host, self.path)
+    }
+
+    fn get(&self, what: &str, limit: usize) -> Result<Vec<u8>, String> {
+        match http_get(self.addr, self.port, &self.host, &format!("{}/{what}", self.path), limit)? {
+            (200, body) => Ok(body),
+            (404, _) if what == "current" => Err(format!("no current release at {}", self.url())),
+            (status, _) => Err(format!("{}/{what} answered HTTP {status}", self.url())),
+        }
+    }
+
+    /// The current manifest's text. The signature is checked before a byte
+    /// of the manifest is believed.
+    fn manifest(&self, keys: &[[u8; 32]]) -> Result<Vec<u8>, String> {
+        let url = self.url();
+        let text = self.get("current", manifest::MAX_MANIFEST)?;
+        let sig = manifest::signature(&self.get("current.sig", 1024)?)
+            .ok_or_else(|| format!("{url}/current.sig is not an Ed25519 signature"))?;
+        let sig = ed25519_compact::Signature::new(sig);
+        if !keys.iter().any(|k| ed25519_compact::PublicKey::new(*k).verify(&text, &sig).is_ok()) {
+            return Err(format!(
+                "the manifest at {url} does not verify against the {} compiled-in key(s); nothing taken",
+                keys.len()
+            ));
+        }
+        Ok(text)
+    }
+}
+
+/// The keys a release is believed from, a test key named on the console.
+fn trusted_keys() -> Result<Vec<[u8; 32]>, String> {
+    let keys = keys();
+    if keys.is_empty() {
+        return Err("no release key compiled in; not checked".to_string());
+    }
+    if test_key().is_some() {
+        uefi::println!("update      : a TEST key is compiled in (STORMBOOTX_UPDATE_TEST_KEY)");
+    }
+    Ok(keys)
+}
+
+/// `Err` is the console line for every outcome but a restart, and but the
+/// sticks' (`update_sticks`), which says its own.
 fn try_update(mac: Option<&str>) -> Result<(), String> {
     let stated = config::stated_update()
         .ok_or_else(|| format!("not configured (no update = in {})", config::CONF_PATH))?;
@@ -445,28 +544,24 @@ fn try_update(mac: Option<&str>) -> Result<(), String> {
         Some(Setting::At { host, port, path }) => (host, port, path),
         None => return Err(format!("update = {stated:?} is not http://host[:port]/path; ignored")),
     };
+    // `dns =` is a file on this medium, and `Vol` holds the medium
+    // exclusively: read it before (#229), for a lease that names no DNS.
+    let stated_dns = if config::parse_ipv4(host).is_none() { config::stated_dns() } else { None };
     // An HTTP-booted ISO (#172) is a RAM disk that may even say writable:
     // the next boot downloads the served ISO again, so a written set would
     // be gone and fetched again on every boot. The served ISO is what
     // updates (a new golden at the URL).
     if config::boot_from_ram_disk() {
-        return Err("the boot medium is a RAM disk (UEFI HTTP boot); the served image is what updates, not this copy".to_string());
+        let why = "the boot medium is a RAM disk (UEFI HTTP boot); the served image is what updates, not this copy";
+        return update_sticks(mac, host, port, path, stated_dns, why);
     }
-    // `dns =` is a file on this medium, and `Vol` holds the medium
-    // exclusively: read it before (#229), for a lease that names no DNS.
-    let stated_dns = if config::parse_ipv4(host).is_none() { config::stated_dns() } else { None };
     let mut vol = Vol::mount().map_err(|e| format!("the boot medium cannot be opened ({e})"))?;
-    let info = vol.fs_info()?;
-    if info.read_only() {
-        return Err("the boot medium is read-only (an ISO or virtual media); not updated".to_string());
+    if vol.fs_info()?.read_only() {
+        drop(vol);
+        let why = "the boot medium is read-only (an ISO or virtual media); not updated";
+        return update_sticks(mac, host, port, path, stated_dns, why);
     }
-    let keys = keys();
-    if keys.is_empty() {
-        return Err("no release key compiled in; not checked".to_string());
-    }
-    if test_key().is_some() {
-        uefi::println!("update      : a TEST key is compiled in (STORMBOOTX_UPDATE_TEST_KEY)");
-    }
+    let keys = trusted_keys()?;
     let state_text = vol.read_text(STATE_PATH)?.unwrap_or_default();
     let state = State::parse(&state_text);
     if let Some((serial, _)) = state.trial {
@@ -476,40 +571,137 @@ fn try_update(mac: Option<&str>) -> Result<(), String> {
     // or the bootloader itself on a medium that has no launcher yet.
     let started = running_path()
         .ok_or("LoadedImage names no file this stormbootx was loaded from; not checked")?;
-    let launcher = launched(&started);
+    let from = Served::find(host, port, path, stated_dns)?;
+    let text = from.manifest(&keys)?;
+    let done = take(&mut vol, &state, &text, &from, env!("CARGO_PKG_VERSION"), &started, mac)?;
+    uefi::println!("update      : {done}; restarting into it");
+    drop(vol);
+    net::release();
+    restart()
+}
 
-    // A name is looked up at the lease's DNS server, and this runs straight
-    // after `net::up`, before anything has waited for DHCP (#148).
-    if config::parse_ipv4(host).is_none() && !net::wait_lease(LEASE_SECS) {
-        return Err(format!("no lease after {LEASE_SECS} s to look up {host}; not checked"));
-    }
-    let lease = net::leased_reply().unwrap_or_default();
-    let addr = clock::lookup_with(host, &lease, || stated_dns)?;
-    let host_hdr = if port == 80 { host.to_string() } else { format!("{host}:{port}") };
-    let url = format!("http://{host_hdr}{path}");
-    let get = |what: &str, limit: usize| -> Result<Vec<u8>, String> {
-        match http_get(addr, port, &host_hdr, &format!("{path}/{what}"), limit)? {
-            (200, body) => Ok(body),
-            (404, _) if what == "current" => Err(format!("no current release at {url}")),
-            (status, _) => Err(format!("{url}/{what} answered HTTP {status}")),
+/// The stormbootx sticks in this machine other than the boot medium (#289):
+/// the volume and its device path's text, to the disk. A stick is a writable
+/// volume on USB or on a removable disk that carries this architecture's
+/// bootloader and `\stormboot\stormboot.conf`. A fixed disk never is one.
+fn sticks() -> Vec<(Handle, String)> {
+    let whole = |h: Handle| -> Option<bool> {
+        let bio = crate::blockio::open_get::<BlockIO>(h)?;
+        let m = bio.media();
+        if !m.is_media_present() || m.is_read_only() || crate::blockio::is_published(h.as_ptr()) {
+            return None;
         }
+        let path = crate::blockio::path_of(h).and_then(crate::hardware::text).unwrap_or_default();
+        let usb = ["USB(", "UsbClass(", "UsbWwid("].iter().any(|n| path.contains(n));
+        (usb || m.is_removable_media()).then_some(!m.is_logical_partition())
     };
-
-    // The signature, before a byte of the manifest is believed.
-    let text = get("current", manifest::MAX_MANIFEST)?;
-    let sig = manifest::signature(&get("current.sig", 1024)?)
-        .ok_or_else(|| format!("{url}/current.sig is not an Ed25519 signature"))?;
-    let sig = ed25519_compact::Signature::new(sig);
-    if !keys.iter().any(|k| ed25519_compact::PublicKey::new(*k).verify(&text, &sig).is_ok()) {
-        return Err(format!(
-            "the manifest at {url} does not verify against the {} compiled-in key(s); nothing taken",
-            keys.len()
-        ));
+    // The firmware may have connected only what its boot order names.
+    if let Ok(disks) = boot::locate_handle_buffer(SearchType::ByProtocol(&BlockIO::GUID)) {
+        for &h in disks.iter().filter(|&&h| whole(h) == Some(true)) {
+            let _ = boot::connect_controller(h, &[], None, true);
+        }
     }
-    let m = manifest::parse(&text).map_err(|b| format!("signed manifest refused: {}", b.text()))?;
-    let running = env!("CARGO_PKG_VERSION");
+    let own = config::boot_volume();
+    let mut out = Vec::new();
+    let Ok(volumes) = boot::locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID)) else { return out };
+    for &h in volumes.iter() {
+        if Some(h) == own || whole(h).is_none() {
+            continue;
+        }
+        let Ok(mut vol) = Vol::mount_on(h) else { continue };
+        if vol.exists(BOOT_PATH) && vol.exists(config::CONF_PATH) {
+            let path = crate::blockio::path_of(h).and_then(crate::hardware::text).unwrap_or_default();
+            out.push((h, path.split("/HD(").next().unwrap_or_default().to_string()));
+        }
+    }
+    out
+}
 
-    match manifest::verdict(m.serial, &state, nv_min(), m.for_machine(mac)) {
+/// The boot medium cannot be updated (`why`): the current release goes to
+/// the older stormbootx sticks in the machine instead (#289). It is the
+/// update a stick would make for itself, decided on the stick's own state,
+/// version and settings. `Err(why)` when there is no stick, so an ISO alone
+/// asks nobody anything.
+fn update_sticks(
+    mac: Option<&str>,
+    host: &str,
+    port: u16,
+    path: &str,
+    stated_dns: Option<[u8; 4]>,
+    why: &str,
+) -> Result<(), String> {
+    let found = sticks();
+    if found.is_empty() {
+        return Err(why.to_string());
+    }
+    uefi::println!("update      : {why}");
+    let mut wanted = Vec::new();
+    for (h, name) in found {
+        match stick_conf(h).map(|c| manifest::stick_refusal(&c, path)) {
+            Ok(None) => wanted.push((h, name)),
+            Ok(Some(no)) => uefi::println!("update      : stick {name}: {no}; left as it is"),
+            Err(e) => uefi::println!("update      : stick {name}: {e}; left as it is"),
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let keys = trusted_keys()?;
+    let from = Served::find(host, port, path, stated_dns)?;
+    let text = from.manifest(&keys)?;
+    for (h, name) in wanted {
+        match update_stick(h, &text, &from, mac) {
+            Ok(done) => uefi::println!("update      : stick {name}: {done}; its trial starts when the machine boots from it"),
+            Err(e) => uefi::println!("update      : stick {name}: {e}"),
+        }
+    }
+    Ok(())
+}
+
+/// A stick's settings: `local.conf`, which wins, then `stormboot.conf`.
+fn stick_conf(h: Handle) -> Result<String, String> {
+    let mut vol = Vol::mount_on(h)?;
+    let local = vol.read_text(config::LOCAL_CONF_PATH)?.unwrap_or_default();
+    Ok(format!("{local}\n{}", vol.read_text(config::CONF_PATH)?.unwrap_or_default()))
+}
+
+fn update_stick(h: Handle, text: &[u8], from: &Served, mac: Option<&str>) -> Result<String, String> {
+    let mut vol = Vol::mount_on(h)?;
+    if vol.fs_info()?.read_only() {
+        return Err("read-only; not updated".to_string());
+    }
+    let state_text = vol.read_text(STATE_PATH)?.unwrap_or_default();
+    let state = State::parse(&state_text);
+    if let Some((serial, _)) = state.trial {
+        return Err(format!("serial {serial} is on trial; nothing new until the machine has booted from it"));
+    }
+    // The version every medium since v0.19 states (#94); one without it is
+    // older than any release that could be offered.
+    let conf = vol.read_text(config::CONF_PATH)?.unwrap_or_default();
+    let running = manifest::conf_field(&conf, "version").unwrap_or("0.0.0");
+    let started = would_start(&mut vol);
+    take(&mut vol, &state, text, from, running, &started, mac)
+}
+
+/// Bring the medium in `vol` to the release `text` (a manifest whose
+/// signature has been checked) describes, if it should take it: write the
+/// new set and record its trial. `running` is the version the medium
+/// carries, `started` the file it starts stormbootx from. `Ok` is what was
+/// done, `Err` why nothing was.
+fn take(
+    vol: &mut Vol,
+    state: &State,
+    text: &[u8],
+    from: &Served,
+    running: &str,
+    started: &str,
+    mac: Option<&str>,
+) -> Result<String, String> {
+    let url = from.url();
+    let launcher = launched(started);
+    let m = manifest::parse(text).map_err(|b| format!("signed manifest refused: {}", b.text()))?;
+
+    match manifest::verdict(m.serial, state, nv_min(), m.for_machine(mac)) {
         Verdict::Current => return Err(format!("current (serial {}, v{})", m.serial, m.version)),
         Verdict::Older { have } if have == m.serial && state.serial != have => {
             return Err(format!(
@@ -542,7 +734,7 @@ fn try_update(mac: Option<&str>) -> Result<(), String> {
     match manifest::version_ok(m.version, running, m.downgrade) {
         manifest::Version::Ok => {}
         manifest::Version::Older => {
-            vol.write_state(&State { min: state.min.max(m.serial), ..state })?;
+            vol.write_state(&State { min: state.min.max(m.serial), ..*state })?;
             return Err(format!(
                 "current (running v{running}; serial {} offers v{}, which is older); not taken",
                 m.serial, m.version
@@ -569,7 +761,7 @@ fn try_update(mac: Option<&str>) -> Result<(), String> {
     let mut launcher_differs = false;
     for e in m.files() {
         let is_payload = launcher && e.path.eq_ignore_ascii_case(bootrec::SHIPPED);
-        let p = efi_path(if is_payload { started.as_str() } else { e.path });
+        let p = efi_path(if is_payload { started } else { e.path });
         let have = vol.read(&p, e.size as usize + 1)?;
         if have.as_deref().is_some_and(|h| h.len() as u64 == e.size && sha256::digest(h).as_bytes() == &e.sha256) {
             continue;
@@ -578,7 +770,7 @@ fn try_update(mac: Option<&str>) -> Result<(), String> {
             launcher_differs = true;
             continue;
         }
-        let body = get(&format!("files/{}", e.path), e.size as usize)?;
+        let body = from.get(&format!("files/{}", e.path), e.size as usize)?;
         if body.len() as u64 != e.size || sha256::digest(&body).as_bytes() != &e.sha256 {
             return Err(format!(
                 "{} from {url} does not match the signed manifest ({} bytes, sha256 {}); nothing written",
@@ -606,7 +798,7 @@ fn try_update(mac: Option<&str>) -> Result<(), String> {
         .collect();
 
     if changed.is_empty() && retired.is_empty() {
-        let next = State { serial: m.serial, ..state };
+        let next = State { serial: m.serial, ..*state };
         vol.write_state(&next)?;
         return Err(format!("current (the medium already carries serial {}, v{})", m.serial, m.version));
     }
@@ -616,7 +808,7 @@ fn try_update(mac: Option<&str>) -> Result<(), String> {
     // A new payload goes beside the running one; every other payload goes
     // first (#229: last known good and new, never more).
     let payload = launcher && changed.iter().any(|(e, _, _)| e.path.eq_ignore_ascii_case(bootrec::SHIPPED));
-    let prune = if payload { stale_payloads(&mut vol, &started) } else { Vec::new() };
+    let prune = if payload { stale_payloads(vol, started) } else { Vec::new() };
 
     // Room: every new file is written beside the one it replaces, and the
     // `.prev` copies and payloads about to be dropped come back.
@@ -628,30 +820,28 @@ fn try_update(mac: Option<&str>) -> Result<(), String> {
         reclaim += vol.size(&efi_path(p)).unwrap_or(0);
     }
     let need: u64 = changed.iter().map(|(e, _, _)| e.size + 8192).sum::<u64>() + 8192;
-    if need > info.free_space() + reclaim {
+    let free = vol.fs_info()?.free_space();
+    if need > free + reclaim {
         return Err(format!(
             "serial {} needs {} KB and the medium has {} KB free; nothing written",
             m.serial,
             kb(need),
-            kb(info.free_space() + reclaim)
+            kb(free + reclaim)
         ));
     }
 
-    let launched_from = if launcher { Some(started.as_str()) } else { None };
-    apply(&mut vol, &m, &state, &changed, &retired, launched_from, &prune)?;
+    let launched_from = if launcher { Some(started) } else { None };
+    apply(vol, &m, state, &changed, &retired, launched_from, &prune)?;
     let bytes: u64 = changed.iter().map(|(e, _, _)| e.size).sum();
-    uefi::println!(
-        "update      : v{running} -> v{} ({}, serial {}), {} file(s), {} KB{}; restarting into it",
+    Ok(format!(
+        "v{running} -> v{} ({}, serial {}), {} file(s), {} KB{}",
         m.version,
         if m.golden.is_empty() { "no golden named" } else { m.golden },
         m.serial,
         changed.len(),
         kb(bytes),
         if retired.is_empty() { String::new() } else { format!(", {} driver(s) retired", retired.len()) }
-    );
-    drop(vol);
-    net::release();
-    restart()
+    ))
 }
 
 /// Write the new set beside the old and swap them, recording the trial first
@@ -852,8 +1042,8 @@ fn http_get(addr: [u8; 4], port: u16, host: &str, path: &str, limit: usize) -> R
 
 // ------------------------------------------------------------------ medium
 
-/// The volume this image was loaded from, open for files. Only one at a
-/// time, and none of `config`'s readers while it is open: both open the file
+/// The volume this image was loaded from (or a stick's, #289), open for
+/// files. Only one at a time, and none of `config`'s readers while it is open: both open the file
 /// system exclusively.
 pub(crate) struct Vol {
     // Dropped first: the file handle closes before the protocol does.
@@ -863,8 +1053,12 @@ pub(crate) struct Vol {
 
 impl Vol {
     pub(crate) fn mount() -> Result<Vol, String> {
-        let h = config::boot_volume().ok_or("LoadedImage names no boot volume")?;
-        let mut fs = config::open_fs(h).ok_or("the boot volume has no file system")?;
+        Vol::mount_on(config::boot_volume().ok_or("LoadedImage names no boot volume")?)
+    }
+
+    /// Another volume (#289): a stick beside the boot medium.
+    fn mount_on(h: Handle) -> Result<Vol, String> {
+        let mut fs = config::open_fs(h).ok_or("the volume has no file system")?;
         let root = fs.open_volume().map_err(|e| format!("open_volume: {:?}", e.status()))?;
         Ok(Vol { root, _fs: fs })
     }

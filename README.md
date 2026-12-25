@@ -71,7 +71,7 @@ as a NIC driver (#26; absent on ordinary media). It writes to these:
 | the attached clone on the engine | the booted OS writes to its disk, and the BlockIO handle is read-write |
 | the hardware clock (RTC), through UEFI `SetTime` | a boot whose NTP server answers while the RTC is more than a second off (#77); UTC, time zone and daylight left as the firmware had them |
 | **volatile** EFI variables, `StormBootTag`, `StormBootHostNqn`, `StormBootClock`, `StormBootUpdate` and `StormBootInstallConfig` (+ its chunks) | every boot that names the machine, attaches an image, asks NTP, has a self-update state or finds an `install-config.yaml` on the media (#76, #77, #83, #79); gone at the next reset |
-| its own boot medium: `\stormboot\payload\<serial>.efi` and the boot record `\stormboot\boot.a`/`boot.b` (#229), `\startup.nsh`, `\stormboot\stormboot.conf`, `\stormboot\drivers\*` (with `*.new`/`*.prev` copies), `\stormboot\state`, and `\stormboot\local.conf` only to keep a `name =`; never the launcher, `\EFI\BOOT\BOOTX64.EFI`, once there is one | a writable medium (USB stick, local ESP) with `update =`, when a newer signed release verifies, and the starts of its trial (#83, *Self-update*) |
+| its own boot medium: `\stormboot\payload\<serial>.efi` and the boot record `\stormboot\boot.a`/`boot.b` (#229), `\startup.nsh`, `\stormboot\stormboot.conf`, `\stormboot\drivers\*` (with `*.new`/`*.prev` copies), `\stormboot\state`, and `\stormboot\local.conf` only to keep a `name =`; never the launcher, `\EFI\BOOT\BOOTX64.EFI`, once there is one | a writable medium (USB stick, local ESP) with `update =`, or another stormbootx stick in a machine started from an ISO (#289), when a newer signed release verifies, and the starts of its trial (#83, *Self-update*) |
 | its own boot medium: `\stormboot\last.log` (this start's console, at most 64 KiB) and `\stormboot\trial.log` (a failed trial's last start) | every start on a writable medium, before the attach and after the fall-through (#213, *The start's log*); never on a read-only medium or a RAM disk |
 | one **non-volatile** EFI variable, `StormBootMinSerial` | when a self-updated medium passes its trial (#83): the highest release serial this machine has run, so an older signed release can't be replayed onto it |
 
@@ -724,7 +724,21 @@ stormcentral#279.
   `update = off` pins a medium; no `update =` (media built by hand) checks
   nothing at boot, though `stormbootx-stick` on the running node gives such
   a stick its family's (#161) and the release's `stormboot.conf` names it from
-  then on; a read-only medium (an ISO on virtual media) is skipped.
+  then on; a read-only medium (an ISO on virtual media) is
+  itself skipped, and updates the machine's other stormbootx sticks (#289,
+  below).
+- **From an ISO, to the sticks** (#289). A stormbootx started from a medium it
+  cannot write (a BMC's virtual CD, or UEFI HTTP boot's RAM disk) takes the
+  same signed release to every other stormbootx stick in the machine, with
+  the same checks, canaries and room, on that stick's own state and version.
+  A stick is a writable volume on USB or a removable disk with
+  `\EFI\BOOT\BOOTX64.EFI` and `\stormboot\stormboot.conf`; one with
+  `update = off` or `claim = no`, or whose `update =` names another boothelper,
+  is left alone, and a fixed disk is never looked at. The console says
+  `update : stick <device path>: v0.24.0 -> v0.51.0 (…); its trial starts when
+  the machine boots from it`, and the boot goes on. This is how a stick with
+  no NIC driver, or older than the self-update, is brought up to date with
+  nobody at the machine: mount the ISO, boot once, unmount it, boot the stick.
 - **The manifest** is text:
 
   ```

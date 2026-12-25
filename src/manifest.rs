@@ -701,9 +701,47 @@ pub fn setting(v: &str) -> Option<Setting<'_>> {
     Some(Setting::At { host, port, path })
 }
 
+/// Why a stick must not be written by a stormbootx started from another
+/// medium (#289), or `None`: pinned (`update = off`, or `claim = no`), or
+/// updated from another boothelper than `path`, the booted medium's. A stick
+/// naming none, or the retired fw medium's `stormbootx` (#202), takes the
+/// booted medium's: nothing else updates it any more.
+#[allow(dead_code)]
+pub fn stick_refusal(conf: &str, path: &str) -> Option<&'static str> {
+    if conf_field(conf, "claim").is_some_and(|v| matches!(v, "no" | "false" | "0" | "off")) {
+        return Some("pinned to one image (claim = no)");
+    }
+    let family = |p: &'_ str| -> usize { p.rfind('/').map_or(0, |i| i + 1) };
+    match conf_field(conf, "update").map(setting) {
+        None => None,
+        Some(Some(Setting::Off)) => Some("pinned (update = off)"),
+        Some(None) => Some("its update = is not http://host[:port]/path"),
+        Some(Some(Setting::At { path: theirs, .. })) => {
+            let theirs = &theirs[family(theirs)..];
+            (theirs != &path[family(path)..] && theirs != "stormbootx").then_some("it is another kind of medium (its update = names another boothelper)")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stick_is_refused_when_pinned_or_of_another_family() {
+        let ours = "/api/v1/boothelpers/stormbootx-rustnic";
+        let at = |f: &str| std::format!("update = http://stormcentral.g8.lo/api/v1/boothelpers/{f}\n");
+        assert_eq!(stick_refusal("media = rustnic\n", ours), None);
+        assert_eq!(stick_refusal(&at("stormbootx-rustnic"), ours), None);
+        assert_eq!(stick_refusal(&at("stormbootx"), ours), None);
+        assert!(stick_refusal(&at("stormbootx-arm64"), ours).is_some());
+        assert!(stick_refusal("update = off\n", ours).is_some());
+        assert!(stick_refusal("update = nonsense\n", ours).is_some());
+        assert!(stick_refusal(&std::format!("{}claim = no\n", at("stormbootx-rustnic")), ours).is_some());
+        assert!(stick_refusal(&std::format!("{}claim = yes\n", at("stormbootx-rustnic")), ours).is_none());
+        // local.conf comes first and wins.
+        assert!(stick_refusal(&std::format!("update = off\n{}", at("stormbootx-rustnic")), ours).is_some());
+    }
 
     #[test]
     fn conf_field_takes_the_first_and_skips_comments() {

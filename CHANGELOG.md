@@ -3,6 +3,14 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+## [v0.51.0] — 2026-12-24
+
+### Added
+- #289: started from a medium it cannot write (an ISO on a BMC's virtual CD, or a RAM disk), stormbootx brings the other stormbootx sticks in the machine to the current release: the same signed manifest, canaries, room check, trial and rollback, on each stick's own state. It is for a stick with no NIC driver (server8), or too old to update itself (0.12.0, and 0.24.0 because of #148). A stick is a writable USB or removable volume with `BOOTX64.EFI` and `\stormboot\stormboot.conf`; one that is pinned (`update = off`, `claim = no`) or names another boothelper is left alone. The boot then goes on, and the stick's trial starts when the machine boots from it.
+
+### Tests
+- #289: update-ovmf's `restick` boots an ISO beside a real v0.35.0 stick, a launcher stick and a pinned one, boots the ISO again (nothing written while on trial), then boots each updated stick alone through its trial. `manifest::stick_refusal` host-tested.
+
 ## [v0.50.2] — 2026-12-24
 
 ### Fixed

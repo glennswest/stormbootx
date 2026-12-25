@@ -59,6 +59,8 @@
 #             fall back to the next (#229)
 #   fat32     a fresh FAT32 medium, the golden's -usb.img (#185), takes serial 5
 #             and passes its trial
+#   restick   booted from an ISO, the sticks beside it take serial 5 (#289);
+#             see the end of this file
 
 command -v openssl >/dev/null || die "openssl is not installed"
 command -v mtype >/dev/null || die "mtools is not installed"
@@ -585,3 +587,78 @@ same /stormboot/stormbootx.efi "$W/A.efi"
 newest stormboot/payload/5.efi
 same /stormboot/stormboot.conf "$W/rel5/stormboot/stormboot.conf"
 state_has "serial = 5"
+
+# #289: stormbootx started from an ISO updates the sticks beside it. A CD
+# (the BMC's virtual one, on metal) and three USB sticks: a real v0.35.0 with
+# no launcher and no state, one in the launcher layout, and a pinned one. The
+# ISO's boot takes serial 5 to the first two as they would themselves, says
+# why it leaves the third, and goes on to its own attach. A second ISO boot
+# changes nothing (both on trial). Then each stick, alone, passes its trial.
+ISO="$W/restick.iso"
+"$ROOT/scripts/build-boot-agent.sh" --iso "${agent[@]}" --output "$ISO" >/dev/null
+OLD_STICK="$W/stick-old.img" NEW_STICK="$W/stick-new.img" PIN_STICK="$W/stick-pin.img"
+if [[ -n "${LEGACY_EFI:-}" ]]; then
+    old_v=0.35.0
+    "$LEGACY_ROOT/scripts/build-boot-agent.sh" --binary "$LEGACY_EFI" \
+        --engine 10.0.2.2 --api-port "$PORT" --port "$NVME_PORT" --nsid 1 \
+        --ntp "10.0.2.2:$NTP_PORT" --update "$URL" --output "$OLD_STICK" >/dev/null
+else
+    old_v=$VERSION
+    "$ROOT/scripts/build-boot-agent.sh" "${agent[@]}" --no-launcher --output "$OLD_STICK" >/dev/null
+fi
+"$ROOT/scripts/build-boot-agent.sh" "${agent[@]}" --size 64 --fat 32 --output "$NEW_STICK" >/dev/null
+"$ROOT/scripts/build-boot-agent.sh" "${agent[@]}" --output "$PIN_STICK" >/dev/null
+printf 'update = off\r\n' > "$W/local.conf"
+mcopy -o -i "$PIN_STICK@@$OFF" "$W/local.conf" ::/stormboot/local.conf
+sha256sum "$PIN_STICK" "$ISO" > "$W/restick.before"
+release 5 "$UPDATE_KEY"
+cp "$OVMF_VARS" "$W/update.vars"
+stick_alone=("${medium[@]}")
+IMG=$OLD_STICK
+medium=(-device virtio-scsi-pci,id=rs0
+        -drive if=none,id=rcd,media=cdrom,readonly=on,format=raw,file="$ISO"
+        -device scsi-cd,bus=rs0.0,drive=rcd,bootindex=1
+        -device qemu-xhci,id=xhci
+        -device usb-storage,bus=xhci.0,drive=m0,removable=on,bootindex=2
+        -drive if=none,id=m1,format=raw,file="$NEW_STICK"
+        -device usb-storage,bus=xhci.0,drive=m1,removable=off,bootindex=3
+        -drive if=none,id=m2,format=raw,file="$PIN_STICK"
+        -device usb-storage,bus=xhci.0,drive=m2,removable=on,bootindex=4)
+uboot restick "${attached[@]}" \
+    "update      : the boot medium is read-only (an ISO or virtual media); not updated" \
+    ": v$old_v -> v$TV (golden-stormbootx-test-5, serial 5), " \
+    ": v$VERSION -> v$TV (golden-stormbootx-test-5, serial 5), " \
+    "; its trial starts when the machine boots from it" \
+    ": pinned (update = off); left as it is" \
+    "not:restarting into it" \
+    "not:on trial, start"
+[[ $(grep -c "^update      : stick .* -> v$TV " "$W/u-restick.txt") == 2 ]] \
+    || die "[restick] not exactly two sticks updated"
+same /EFI/BOOT/BOOTX64.EFI "$W/rel5/EFI/BOOT/BOOTX64.EFI"
+same /stormboot/stormbootx.efi "$W/rel5/stormboot/stormbootx.efi"
+same /stormboot/drivers/README.txt "$W/rel5/stormboot/drivers/README.txt"
+same /startup.nsh "$W/rel5/startup.nsh"
+state_has "trial = 5 0"
+IMG=$NEW_STICK
+same /EFI/BOOT/BOOTX64.EFI "$W/tree0/EFI/BOOT/BOOTX64.EFI"
+same /stormboot/payload/5.efi "$W/rel5/stormboot/stormbootx.efi"
+newest stormboot/payload/5.efi
+state_has "trial = 5 0"
+state_has "good = stormboot/stormbootx.efi"
+IMG=$OLD_STICK
+sha256sum "$OLD_STICK" "$NEW_STICK" >> "$W/restick.before"
+uboot restickagain "${attached[@]}" \
+    ": serial 5 is on trial; nothing new until the machine has booted from it" \
+    "not: -> v$TV"
+sha256sum -c --quiet "$W/restick.before" || die "[restick] the ISO, the pinned stick or a stick on trial changed"
+say "[restick] the ISO and the pinned stick are as they were, and a stick on trial is not written"
+medium=("${stick_alone[@]}")
+for stick in "$OLD_STICK" "$NEW_STICK"; do
+    IMG=$stick
+    cp "$OVMF_VARS" "$W/update.vars"
+    uboot "$(basename "$stick" .img)" "${attached[@]}" \
+        "stormbootx $VERSION" \
+        "update      : serial 5 on trial, start 1 of 2; it must reach an attach" \
+        "update      : serial 5 passed its trial (attached); it stays"
+    state_has "serial = 5"
+done
