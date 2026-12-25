@@ -74,7 +74,7 @@ trap '{ [[ -z "${qemu:-}" ]] || kill "$qemu" 2>/dev/null || true; }; rm -rf "$W"
 
 case "$SHELL_ARG" in
 old)
-    curl -fsSL -o "$W/shell.efi" "$OLD_SHELL_URL" || die "could not fetch $OLD_SHELL_URL"
+    curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors -o "$W/shell.efi" "$OLD_SHELL_URL" || die "could not fetch $OLD_SHELL_URL"
     echo "$OLD_SHELL_SHA256  $W/shell.efi" | sha256sum -c --quiet - \
         || die "the EDK shell's digest is not $OLD_SHELL_SHA256"
     SHELL_EFI="$W/shell.efi" ;;

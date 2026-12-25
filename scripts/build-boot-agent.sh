@@ -31,7 +31,7 @@ set -euo pipefail
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-PORTAL="192.168.31.202"                     # forge.g16.lo, eth1 (MTU 9000)
+PORTAL="192.168.31.203"                     # forge1 (forge.g16.lo since 2026-12-24; .202 is archived, #289)
 PORT="4420"
 NQN="nqn.2026-09.lo.g16:stormcos"
 NSID="2"
@@ -90,7 +90,7 @@ Options:
                    an Ed25519 public key (64 hex digits) whose signed
                    commands this medium's stormbootx takes, beside
                    stormcentral's (#167; the laptop app writes its own)
-  --portal ADDR    NVMe/TCP portal, with --pin (default 192.168.31.202)
+  --portal ADDR    NVMe/TCP portal, with --pin (default 192.168.31.203)
   --engine ADDR    the portal and engine host, claim still on (tests/net-ovmf.sh)
   --nic-verbose    the stormnic drivers print their whole bring-up trace
                    (`nic_verbose = true`, #80); a debugging medium, never a

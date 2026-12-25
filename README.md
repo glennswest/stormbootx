@@ -1190,7 +1190,7 @@ others.
 
 | Key | Default (compiled) | Meaning |
 |---|---|---|
-| `portal` | `192.168.31.202` | NVMe/TCP portal, and the host the claim goes to |
+| `portal` | `192.168.31.203` | NVMe/TCP portal, and the host the claim goes to |
 | `port` | `4420` | NVMe/TCP port |
 | `nqn` | `nqn.2026-09.lo.g16:stormcos` | subsystem NQN if the claim fails or is off |
 | `nsid` | `2` | namespace if the claim fails or is off |
@@ -1637,7 +1637,7 @@ drive and is deleted with it. Nothing is kept.
 ./scripts/build-boot-agent.sh                    # one stick for every machine
 ./scripts/build-boot-agent.sh --iso              # same, as an ISO
 ./scripts/build-boot-agent.sh --iso --no-fallback  # as the goldens: no fallback namespace (#36)
-./scripts/build-boot-agent.sh --pin --portal 192.168.31.202 \
+./scripts/build-boot-agent.sh --pin --portal 192.168.31.203 \
     --nqn nqn.2026-09.lo.g16:stormcos --nsid 2   # one fixed namespace, no claim
 ./scripts/build-boot-agent.sh --probe            # boots tcp4probe instead
 
@@ -1700,9 +1700,9 @@ way back. On microdns it is the reservation's `root_path`. Before the
 choice, every NIC with link gets up to 3 s to lease. The console says which:
 
 ```
-portal      : 192.168.31.203 (DHCP option 17 on nic 1: stormboot://192.168.31.203; the medium names 192.168.31.202)
+portal      : 192.168.31.203 (DHCP option 17 on nic 1: stormboot://192.168.31.203; the medium names 192.168.31.205)
 portal      : 192.168.31.203:4420 takes NVMe/TCP connections
-portal      : 192.168.31.202 (the medium's; no stormboot:// root path in 2 lease(s))
+portal      : 192.168.31.203 (the medium's; no stormboot:// root path in 2 lease(s))
 ```
 
 A choice that is made and cannot be used stops the boot with its reason and
@@ -1713,7 +1713,7 @@ no connection. Other root paths (`iscsi:` for iPXE) are ignored, and option
 66 is never read: microdns sends it pool-wide as the PXE TFTP server. A
 pinned medium (`claim = no`) reads none of it.
 
-The portal defaults to `192.168.31.202` (forge). Since stormblock v17.0.0 the
+The portal defaults to `192.168.31.203` (forge1, #289; the old forge, `192.168.31.202`, is archived). Since stormblock v17.0.0 the
 engine API requires a token for everything except `POST
 …/boothost/<tag>/claim` and `GET /api/v1/health`. stormbootx sends none, because firmware has nowhere to
 keep one. The intent read (stormblock#148) is open in the same way; setting an
@@ -1880,8 +1880,8 @@ media       : rustnic ixgbe@02fcc5d mlx4@f801f0c virtio@d719f47 e1000e@976f0d5 i
 ```
 
 The fw medium's `BUILD` says `drivers = none`, and a `--drivers` given to
-`build-golden.sh stormbootx` is ignored. Its `stormboot.conf` names forge
-(`192.168.31.202`) and `dns = 192.168.31.252`; which image a machine boots is
+`build-golden.sh stormbootx` is ignored. Its `stormboot.conf` names forge1
+(`192.168.31.203`) and `dns = 192.168.31.252`; which image a machine boots is
 its boothost on the engine, so one golden boots every machine. stormbootx is
 a stormcentral component of kind `media`, and so is `stormbootx-rustnic`:
 `stormcentral component build <name>` builds each into a drive golden whose
