@@ -84,7 +84,15 @@ sc-build 'cargo build --release --target x86_64-unknown-uefi && mkdir -p t && \
   tests/lite-ovmf.sh $R/stormbootx-lite.efi ${CARGO_TARGET_DIR:-target}/aarch64-unknown-uefi/release/stormbootx-lite.efi && \
   tests/repro.sh stormbootx-lite && \
   ARCH=arm64 A64_GOLDEN_ISO=t/arm/boot/stormbootx-arm64.iso A64_GOLDEN_DISK=t/armdisk/boot/stormbootx-arm64-disk.img \
-    tests/net-ovmf.sh t/arm/bin/stormbootx.efi ${CARGO_TARGET_DIR:-target}/aarch64-unknown-uefi/release/tcp4probe.efi && \
+    tests/net-ovmf.sh t/arm/bin/stormbootx.efi ${CARGO_TARGET_DIR:-target}/aarch64-unknown-uefi/release/tcp4probe.efi'
+```
+
+The suite is two jobs since #290: in one it passed sc-build's 60-minute limit
+and was killed in `dist-ovmf`. Both must pass. The second:
+
+```bash
+sc-build 'cargo build --release --target x86_64-unknown-uefi && mkdir -p t && \
+  R=${CARGO_TARGET_DIR:-target}/x86_64-unknown-uefi/release && \
   scripts/build-stormdist.sh $PWD/t/sd && tests/dist-ovmf.sh $R/tcp4probe.efi t/sd/stormdist && \
   tests/ping-ovmf.sh $R/stormbootx.efi && \
   tests/nicfail-ovmf.sh $R/tcp4probe.efi && \
