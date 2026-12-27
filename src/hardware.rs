@@ -368,6 +368,22 @@ fn disk_handles() -> Vec<(uefi::Handle, Disk)> {
     out
 }
 
+/// A disk's bus, model and serial (`sata ST2000NM0008 ZDH0ABCD`), for a line
+/// that names it (#291); `None` when the drive states no serial.
+pub(crate) fn drive_name(h: uefi::Handle) -> Option<String> {
+    let all = disk_handles();
+    let (_, d) = all.iter().find(|(other, _)| *other == h)?;
+    let serial = d.id.serial.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let mut name = String::new();
+    for part in [d.bus, d.id.model.as_deref().map(str::trim), Some(serial)].into_iter().flatten() {
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        name.push_str(part);
+    }
+    Some(name)
+}
+
 /// How much of each end of a drive the fast wipe zeroes (#167).
 const WIPE_BYTES: u64 = 1024 * 1024;
 

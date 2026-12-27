@@ -33,6 +33,7 @@ use uefi_raw::Boolean;
 use uefi_raw::Guid;
 
 use crate::config::EspReader;
+use crate::installed;
 use crate::nvme::Namespace;
 
 /// The one namespace this boot is serving. Set once before the protocol is
@@ -256,7 +257,7 @@ pub fn local_disks() -> usize {
 /// A local disk that can boot on its own, for `auto` (#3): a whole, present,
 /// non-removable disk other than the media this image was loaded from whose
 /// GPT has an ESP carrying `\EFI\BOOT\BOOTX64.EFI`; of several, the first
-/// with a stormcos pallet, else the first (#191, `esp::pick_local`), every
+/// with an install of ours, else the first (#191, `esp::pick_local`), every
 /// one named on the console. Read with
 /// `esp.rs`, so it needs no network and no firmware FAT (Aptio 4's misreads a
 /// 4K ESP, #37). The file is found, not read.
@@ -278,6 +279,122 @@ struct LocalEsp {
     disk: Handle,
     partition: crate::esp::Partition,
     found: String,
+    /// `disk 2 (1862 GiB)`: its number here and its size.
+    label: String,
+    /// Its GPT holds a stormcos pallet.
+    pallets: bool,
+    /// Its `\storm\installed` (#291): the file's bytes when they parse.
+    /// `None` for a disk without one; `Err` is one that says nothing.
+    installed: Result<Option<alloc::vec::Vec<u8>>, String>,
+}
+
+impl LocalEsp {
+    /// Whether an installer of ours laid this disk: a StormCOS install has
+    /// pallets, a Lite install a finished marker (#291).
+    fn is_install(&self) -> bool {
+        self.pallets || matches!(self.installed, Ok(Some(_)))
+    }
+}
+
+/// The disk `same_install` found: the one the fall-through starts, whatever
+/// the pick would be (#291).
+struct Chosen(core::cell::Cell<Option<uefi_raw::Handle>>);
+// Boot services are single-threaded.
+unsafe impl Sync for Chosen {}
+static CHOSEN: Chosen = Chosen(core::cell::Cell::new(None));
+
+/// One small file of a disk's ESP, read with `esp.rs`; `None` when the disk
+/// has no such file.
+fn esp_file<D: crate::esp::Disk>(
+    disk: &mut D,
+    block: u32,
+    path: &str,
+    max: u32,
+) -> Result<Option<alloc::vec::Vec<u8>>, String> {
+    let why = |e: crate::esp::Error| String::from(e.describe());
+    let p = crate::esp::find_esp(disk, block).map_err(why)?;
+    let bs = block as u64;
+    let mut fat = Box::new(crate::esp::Fat::mount(disk, p.first_lba * bs, p.blocks() * bs).map_err(why)?);
+    let entry = match fat.lookup(disk, path) {
+        Ok(e) => e,
+        Err(crate::esp::Error::NotFound) => return Ok(None),
+        Err(e) => return Err(why(e)),
+    };
+    if entry.dir || entry.size > max {
+        return Err(format!("{path} is a directory or over {max} bytes"));
+    }
+    let mut bytes = alloc::vec![0u8; entry.size as usize];
+    fat.read_file(disk, &entry, &mut bytes).map_err(why)?;
+    Ok(Some(bytes))
+}
+
+/// `esp_file` for `installed.rs`'s two files: bytes that parse, or why not.
+fn marker_file<D: crate::esp::Disk>(
+    disk: &mut D,
+    block: u32,
+    path: &str,
+) -> Result<Option<alloc::vec::Vec<u8>>, String> {
+    let Some(bytes) = esp_file(disk, block, path, installed::MAX_BYTES)? else { return Ok(None) };
+    installed::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    Ok(Some(bytes))
+}
+
+/// Whether a local disk already has the image that `ns`, attached and not
+/// yet published, would install (#291; the owner, 2026-12-26: "if there a
+/// installed drive of same version it should default to it"): the image's
+/// `\storm\installs` against every local disk's `\storm\installed`, by
+/// digest (`installed.rs`). `Some` is the sentence for the console and the
+/// panel, and that disk is then the one `boot_local` starts. `None`, with a
+/// line saying why, is every other case: the image is started, as before.
+pub fn same_install(ns: &mut Namespace) -> Option<String> {
+    let block = ns.geometry.block_size;
+    let offered = marker_file(&mut NsDisk { ns, bounce: alloc::vec::Vec::new() }, block, installed::INSTALLS);
+    let bytes = match offered {
+        Ok(Some(b)) => b,
+        Ok(None) => {
+            uefi::println!("installed   : not compared: the image has no {} (it says nothing of what it installs)", installed::INSTALLS);
+            return None;
+        }
+        Err(why) => {
+            uefi::println!("installed   : not compared: the image's ESP: {why}");
+            return None;
+        }
+    };
+    let offer = installed::parse(&bytes).ok()?;
+    uefi::println!("installed   : the image installs {} {} (image {})", offer.name, offer.version, offer.short());
+    let disks = match local_disks_with_a_bootloader() {
+        Ok(d) => d,
+        Err(why) => {
+            uefi::println!("installed   : no disk to compare it with ({why})");
+            return None;
+        }
+    };
+    let mut same = None;
+    for d in &disks {
+        match &d.installed {
+            Ok(None) => uefi::println!("installed   : {} has no {}", d.label, installed::INSTALLED),
+            Err(why) => uefi::println!("installed   : {}: {why}", d.label),
+            Ok(Some(b)) => {
+                let Ok(m) = installed::parse(b) else { continue };
+                let is = m.same_image(&offer);
+                uefi::println!(
+                    "installed   : {} has {} {} (image {}){}",
+                    d.label,
+                    m.name,
+                    m.version,
+                    m.short(),
+                    if is { ": the same" } else { ": another image" }
+                );
+                if is && same.is_none() {
+                    same = Some(d);
+                }
+            }
+        }
+    }
+    let d = same?;
+    CHOSEN.0.set(Some(d.disk.as_ptr()));
+    let id = crate::hardware::drive_name(d.disk).unwrap_or_else(|| d.label.clone());
+    Some(format!("local disk {id} has {} {}, the same as the offered image: booting it", offer.name, offer.version))
 }
 
 /// The whole disks that are never the local disk (#198): every stormdist
@@ -301,7 +418,9 @@ pub(crate) fn is_not_local(h: uefi_raw::Handle) -> bool {
     NOT_LOCAL.0.borrow().contains(&h)
 }
 
-fn find_local() -> Result<LocalEsp, String> {
+/// Every local disk that could boot, in the firmware's handle order; `Err`
+/// says, per disk, why there is none.
+fn local_disks_with_a_bootloader() -> Result<alloc::vec::Vec<LocalEsp>, String> {
     let handles = boot::locate_handle_buffer(SearchType::ByProtocol(&BlockIO::GUID))
         .map_err(|e| format!("no block devices ({e:?})"))?;
     // The stick or virtual CD this runs off carries a BOOTX64.EFI too (this
@@ -313,10 +432,7 @@ fn find_local() -> Result<LocalEsp, String> {
         .and_then(path_of);
     let mut why = String::new();
     let mut n = 0;
-    // Every disk that could boot, not the first (#191): stormuefi ranks the
-    // disk it was started from first (stormuefi#70), so this pick decides
-    // which install boots on a machine with two.
-    let mut found: alloc::vec::Vec<(LocalEsp, bool)> = alloc::vec::Vec::new();
+    let mut found: alloc::vec::Vec<LocalEsp> = alloc::vec::Vec::new();
     for &h in handles.iter() {
         let Some(bio) = open_get::<BlockIO>(h) else { continue };
         let media = bio.media();
@@ -346,41 +462,65 @@ fn find_local() -> Result<LocalEsp, String> {
         match crate::espboot::find(&mut disk, block) {
             Ok((p, fat, bytes)) => {
                 let pallets = crate::esp::has_pallets(&mut disk, block).unwrap_or(false);
+                let marker = marker_file(&mut disk, block, installed::INSTALLED);
+                let has = match marker.as_ref().ok().and_then(|m| m.as_deref()).map(installed::parse) {
+                    Some(Ok(m)) => format!(", installed {} {}", m.name, m.version),
+                    _ => String::new(),
+                };
                 let text = format!(
-                    "disk {n} ({} GiB, {block}-byte blocks): ESP partition {}, FAT{fat}, {} ({bytes} bytes){}",
+                    "disk {n} ({} GiB, {block}-byte blocks): ESP partition {}, FAT{fat}, {} ({bytes} bytes){}{has}",
                     size >> 30,
                     p.number,
                     crate::espboot::BOOTLOADER,
                     if pallets { ", stormcos pallets" } else { "" }
                 );
-                found.push((LocalEsp { disk: h, partition: p, found: text }, pallets));
+                found.push(LocalEsp {
+                    disk: h,
+                    partition: p,
+                    found: text,
+                    label: format!("disk {n} ({} GiB)", size >> 30),
+                    pallets,
+                    installed: marker,
+                });
             }
             Err(e) => {
                 why.push_str(&format!("\n    disk {n} ({} GiB): {e}", size >> 30));
             }
         }
     }
-    let pallets: alloc::vec::Vec<bool> = found.iter().map(|(_, p)| *p).collect();
-    let Some(i) = crate::esp::pick_local(&pallets) else {
+    if found.is_empty() {
         return Err(if n == 0 {
             String::from("no local disk")
         } else {
             format!("no local disk carries {}:{why}", crate::espboot::BOOTLOADER)
         });
-    };
+    }
+    Ok(found)
+}
+
+/// The local disk that boots. Of several, not the first (#191): stormuefi
+/// ranks the disk it was started from first (stormuefi#70), so this pick
+/// decides which install boots on a machine with two. The disk that has the
+/// offered image comes before any rule (#291).
+fn find_local() -> Result<LocalEsp, String> {
+    let mut found = local_disks_with_a_bootloader()?;
+    let installs: alloc::vec::Vec<bool> = found.iter().map(LocalEsp::is_install).collect();
+    let chosen = CHOSEN.0.get().and_then(|c| found.iter().position(|l| l.disk.as_ptr() == c));
+    let i = chosen.or_else(|| crate::esp::pick_local(&installs)).ok_or("no local disk")?;
     if found.len() > 1 {
-        let with = pallets.iter().filter(|&&p| p).count();
+        let with = installs.iter().filter(|&&p| p).count();
         let rule = match with {
+            _ if chosen.is_some() => "the one that has the offered image",
             0 => "none carries a stormcos install, so the first in the firmware's order",
             1 => "the one carrying a stormcos install",
             _ => "the first stormcos install in the firmware's order; which install is newer is not known here (stormuefi#70)",
         };
         uefi::println!("local       : {} disks carry {}; taking {rule}:", found.len(), crate::espboot::BOOTLOADER);
-        for (k, (l, _)) in found.iter().enumerate() {
+        for (k, l) in found.iter().enumerate() {
             uefi::println!("    {} {}", if k == i { "->" } else { "  " }, l.found);
         }
     }
-    Ok(found.swap_remove(i).0)
+    Ok(found.swap_remove(i))
 }
 
 /// Start the local disk's bootloader on the fall-through (#145).

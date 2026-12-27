@@ -347,12 +347,22 @@ at it until one record write does, and the launcher is never touched. A
    media stormbootx was loaded from, and its GPT has an ESP carrying
    `\EFI\BOOT\BOOTX64.EFI`. `esp.rs` reads that, with no network and no
    firmware FAT, and the file is found, not read. Of several such disks the
-   one with a stormcos pallet in its GPT is taken, else the first in the
+   one with a stormcos pallet in its GPT (or Lite's `\storm\installed`,
+   #291) is taken, else the first in the
    firmware's order, and each is listed with the chosen one marked `->`
    (#191: stormuefi boots the disk it was started from first, so this pick
    decides which install boots). The console prints
    `local : disk N (…): ESP partition P, FATn, …` and falls through, or
    `local : nothing to boot (…); claiming` with the reason for each disk.
+   **A disk that already has the offered image boots** (#291), whatever
+   `local_when_bootable` says. An image that installs says what it installs in
+   `\storm\installs` on its ESP, and the disk it installed has the same in
+   `\storm\installed`. When the digests agree stormbootx starts that disk:
+   `installed : local disk … has lean 0.1.0, the same as the offered image:
+   booting it`. `install`, `fresh` and a command's `install` or `maint` start
+   the image regardless. The files, and every other case:
+   [docs/installed-marker.md](docs/installed-marker.md).
+
    So a bare machine, or one the engine does not know yet, still claims and
    installs, and an installed one boots itself until someone sets `install`.
    Any bootloader counts, not only stormuefi: a disk with another OS on it
@@ -1009,6 +1019,7 @@ published BlockIO (about 105–120 MiB/s, KVM) and starts it. Its boots
 | `nolease` | a NIC on a dead hub: one `waiting for a lease` line a second (#88) |
 | `intent` | told `local`: no claim POST, nothing attached (#11); no disk that boots, so the console's 5 s stays (#189) |
 | `localdisk`, `localdisk-key`, `localdisk-fail` | told `local` with a disk that boots: no wait, `fall-through` under 300 ms, its bootloader started; a `c` sent during the boot opens the console; a failed claim on that disk still waits 5 s (#189) |
+| `sameimage`, `newimage`, `halfinstall`, `reinstall` | an installer image and a disk it installed (#291): the same digest boots the disk, ahead of a stale one; another digest, an unfinished install and the intent `install` start the image |
 | `ebs`, `watchdog` | the handoff's guard (#219), tcp4probe told by an SMBIOS OEM string: `ebs` calls ExitBootServices as Linux's stub does: stormbootx's line before it, tcp4probe's own line on COM1 after it, and the screen's bottom rows green; `watchdog` hangs before it, and `handoff_watchdog = 15` resets the VM |
 | `bridge` | `esp = stormbootx`: the payload starts from stormbootx's own read of the ESP and finds the read-only filesystem as its volume (#42) |
 | `ic64` … `ic256` | install-configs of 64, 128, 192 and 256 KiB, each reassembled by the payload (#93) |
@@ -1562,7 +1573,7 @@ The binary has no host target, so a plain `cargo test` does not apply;
 `cargo test -p nvme-tcp-initiator` runs the one host-built crate (#10).
 `src/sha256.rs`,
 `src/intent.rs`, `src/universal.rs`, `src/dnsname.rs`, `src/esp.rs`,
-`src/sntp.rs`, `src/manifest.rs`, `src/installconf.rs`, `src/inventory.rs` and `src/pcibus.rs` are the exceptions: each uses only
+`src/sntp.rs`, `src/manifest.rs`, `src/installconf.rs`, `src/installed.rs`, `src/inventory.rs` and `src/pcibus.rs` are the exceptions: each uses only
 `core` and names no `crate::` item, so each compiles as its own crate with
 `rustc --test`. `esp.rs`'s tests build their images with `mkfs.fat` and
 mtools, which must be on the `PATH`.

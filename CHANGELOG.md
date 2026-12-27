@@ -3,6 +3,17 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+## [v0.52.0] — 2026-12-26
+
+### Added
+- #291: a local disk that already has the image stormbootx is offered boots, instead of being installed again. C2NR0Q2 installed StormCOS Lite twice: its stick came first after the install, and its boothost still named the installer. The attached image's `\storm\installs` is compared by digest with each local disk's `\storm\installed`; the console and the panel name the disk (`local disk … has lean 0.1.0, the same as the offered image: booting it`). Another image, an unfinished installation, a missing or unreadable file, and an install that was asked for (the intent `install` or `fresh`, a command) start the offered image as before. `docs/installed-marker.md` is the contract for installers; StormCOS releases have neither file and boot as they did.
+
+### Changed
+- #291: of several local disks that boot, one with a finished `\storm\installed` counts as an install, as one with a stormcos pallet does (#191), so a stale disk no longer goes before a Lite install.
+
+### Tests
+- #291: net-ovmf `sameimage`, `newimage`, `halfinstall` and `reinstall`: an installer image laid as Lite's ISO is attached (512-byte blocks, a FAT32 ESP) beside an installed disk and a stale one. `src/installed.rs` host-tested.
+
 ## [v0.51.0] — 2026-12-24
 
 ### Added

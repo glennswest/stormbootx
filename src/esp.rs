@@ -203,16 +203,17 @@ pub fn has_pallets<D: Disk>(disk: &mut D, block_size: u32) -> Result<bool, Error
 }
 
 /// Which local disk boots when more than one carries an ESP with a
-/// bootloader (#191): the first, in firmware handle order, whose GPT holds a
-/// stormcos pallet, else the first. `pallets[i]` is disk `i`'s
-/// `has_pallets` (unreadable is `false`). A stale disk with another OS's ESP
-/// then never wins over the stormcos install. Two stormcos disks are not
+/// bootloader (#191): the first, in firmware handle order, that carries an
+/// install of ours, else the first. `installs[i]` is whether disk `i` has a
+/// stormcos pallet (`has_pallets`) or a finished `\storm\installed` (#291,
+/// StormCOS Lite, which has no pallets); unreadable is `false`. A stale disk
+/// with another OS's ESP then never wins over the install. Two installs are not
 /// told apart here (stormuefi ranks the disk it was started from first,
 /// stormuefi#70), so the caller names every candidate. `None` when empty.
 // espprobe includes this file by path and picks no local disk.
 #[allow(dead_code)]
-pub fn pick_local(pallets: &[bool]) -> Option<usize> {
-    pallets.iter().position(|&p| p).or(if pallets.is_empty() { None } else { Some(0) })
+pub fn pick_local(installs: &[bool]) -> Option<usize> {
+    installs.iter().position(|&p| p).or(if installs.is_empty() { None } else { Some(0) })
 }
 
 /// Every entry of the primary GPT, used or not, to `each` (1-based number,

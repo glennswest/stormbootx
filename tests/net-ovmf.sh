@@ -129,6 +129,7 @@ SILENT_PID=""
 NVME_PID=""
 BLANK_PID=""
 PLAIN_PID=""
+OFFER_PID=""
 NTP_PID=""
 SYSLOG_PID=""
 HTTP_PID=""
@@ -144,6 +145,7 @@ cleanup() {
     [[ -n "$NVME_PID" ]] && kill "$NVME_PID" 2>/dev/null
     [[ -n "$BLANK_PID" ]] && kill "$BLANK_PID" 2>/dev/null
     [[ -n "$PLAIN_PID" ]] && kill "$PLAIN_PID" 2>/dev/null
+    [[ -n "$OFFER_PID" ]] && kill "$OFFER_PID" 2>/dev/null
     [[ -n "$F1_PID" ]] && kill "$F1_PID" 2>/dev/null
     [[ -n "$F1NVME_PID" ]] && kill "$F1NVME_PID" 2>/dev/null
     rm -rf "$W"
@@ -343,7 +345,7 @@ cat > "$W/nvme.py" <<'PY'
 import os, socket, socketserver, struct, sys, threading
 disk = open(sys.argv[1], 'rb').read()
 STUBLOG = os.path.join(os.path.dirname(sys.argv[2]), "stub.log")
-BS = 4096
+BS = int(sys.argv[3]) if len(sys.argv) > 3 else 4096
 state = {"cc": 0}
 def pdu(t, flags, hlen, pdo, body):
     return struct.pack('<BBBBI', t, flags, hlen, pdo, 8 + len(body)) + body
@@ -416,7 +418,7 @@ class H(socketserver.BaseRequestHandler):
                     if cns == 0:
                         n = len(disk) // BS
                         struct.pack_into('<QQQ', d, 0, n, n, n)
-                        d[130] = 12
+                        d[130] = BS.bit_length() - 1
                     else:
                         d[77] = 5
                     send(c2h(cid, bytes(d)))
@@ -735,6 +737,8 @@ BOOT_FORGE1=
 # BOOT_ROUTER (#286): the router that peer's lease names; with it the peer also
 # pings from off the subnet.
 BOOT_ROUTER=
+# BOOT_STALE (#291): a disk image ahead of BOOT_DISK in the boot order.
+BOOT_STALE=
 # BOOT_FRESH=1 (#262): the fresh install's drives (`fresh_drives`) beside
 # the CD.
 BOOT_FRESH=
@@ -822,7 +826,9 @@ print(a.getsockname()[1], b.getsockname()[1])')
     [[ -n $BOOT_SMBIOS ]] && extra+=(-smbios "type=11,value=$BOOT_SMBIOS")
     [[ -n $BOOT_SERIAL ]] && extra+=(-smbios "type=1,serial=$BOOT_SERIAL")
     [[ -n "$BOOT_DISK" ]] && extra+=(-device virtio-scsi-pci,id=scsi0
-        -drive if=none,id=d0,format=raw,file="$BOOT_DISK" -device scsi-hd,drive=d0,bus=scsi0.0,bootindex=2)
+        -drive if=none,id=d0,format=raw,file="$BOOT_DISK" -device scsi-hd,drive=d0,bus=scsi0.0,serial=LOCALDISK1,bootindex=3)
+    [[ -n "$BOOT_STALE" ]] && extra+=(-drive if=none,id=d1,format=raw,file="$BOOT_STALE"
+        -device scsi-hd,drive=d1,bus=scsi0.0,serial=STALEDISK1,bootindex=2)
     say "[$name] booting under OVMF ($accel, cpu $cpu, rng ${rng:-as shipped}, up to ${LIMIT}s)"
     local attempt=1 qemu t
     while :; do
@@ -1678,6 +1684,96 @@ boot localdisk-fail "$host_cpu" "" 404 good \
     "is there a TCP/IP stack in this firmware"
 # Its fall-through also holds the failed claims (1.8 s here), so only the floor says much.
 fall_through_within localdisk-fail 5000 30000
+
+# #291: a disk that already has what the offered image installs boots. The
+# offered image is laid as StormCOS Lite's ISO is attached: 512-byte blocks, a
+# GPT with a FAT32 ESP, no pallet, and `\storm\installs` on it. The installed
+# disk is Lite's too: no pallet, `\storm\installed`. A stale disk with a
+# bootloader that is no program comes first in the boot order.
+#   sameimage    the same image: that disk boots, and nothing else is started
+#   newimage     another image of the same version: the offered one
+#   halfinstall  the installer never finished (zeros): the offered one
+#   reinstall    the same image, and the intent is `install`: the offered one
+OFFER_SHA=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+OTHER_SHA=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+marker_text() { printf 'schema = 1\nname = lean\nversion = 0.1.0\nimage = %s\n' "$1"; }
+rm -f "$W/offer-esp.img"
+mkfs.fat -C -F 32 -s 1 -n STORMCOS "$W/offer-esp.img" 65536 >/dev/null
+mmd -i "$W/offer-esp.img" ::/EFI ::/EFI/BOOT ::/storm
+mcopy -i "$W/offer-esp.img" "$PAYLOAD" ::/EFI/BOOT/BOOTX64.EFI
+marker_text "$OFFER_SHA" > "$W/marker"
+mcopy -i "$W/offer-esp.img" "$W/marker" ::/storm/installs
+truncate -s 80M "$W/offer.img"
+sfdisk --quiet --label gpt "$W/offer.img" <<PARTS
+start=2048, size=131072, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+PARTS
+dd if="$W/offer-esp.img" of="$W/offer.img" bs=1M seek=1 conv=notrunc status=none
+python3 "$W/nvme.py" "$W/offer.img" "$W/offer.port" 512 &
+OFFER_PID=$!
+for _ in $(seq 100); do [[ -s "$W/offer.port" ]] && break; sleep 0.1; done
+[[ -s "$W/offer.port" ]] || die "the installer image's NVMe/TCP stub did not start"
+# The stub engine's claim names the port in this file.
+cp "$W/offer.port" "$W/nvme.port"
+# installed_disk NAME SHA: localboot.img with a marker naming SHA.
+installed_disk() {
+    cp "$W/localboot-esp.img" "$W/$1-esp.img"
+    marker_text "$2" > "$W/marker"
+    mmd -i "$W/$1-esp.img" ::/storm
+    mcopy -i "$W/$1-esp.img" "$W/marker" ::/storm/installed
+    cp "$W/localboot.img" "$W/$1.img"
+    dd if="$W/$1-esp.img" of="$W/$1.img" bs=1M seek=1 conv=notrunc status=none
+}
+installed_disk lite-same "$OFFER_SHA"
+installed_disk lite-other "$OTHER_SHA"
+installed_disk lite-half "${OFFER_SHA//?/0}"
+cp "$W/localboot-esp.img" "$W/stale-esp.img"
+printf 'not a program\n' > "$W/stale.efi"
+mcopy -o -i "$W/stale-esp.img" "$W/stale.efi" ::/EFI/BOOT/BOOTX64.EFI
+cp "$W/localboot.img" "$W/stale.img"
+dd if="$W/stale-esp.img" of="$W/stale.img" bs=1M seek=1 conv=notrunc status=none
+
+BOOT_INTENT=auto BOOT_DISK="$W/lite-same.img" BOOT_STALE="$W/stale.img" WAIT_FOR="is there a TCP/IP stack in this firmware" \
+boot sameimage "$host_cpu" "" ok good \
+    "intent      : auto" \
+    "booting stubhost's image" \
+    "x 512 bytes" \
+    "installed   : the image installs lean 0.1.0 (image 0123456789ab)" \
+    " has no \\storm\\installed" \
+    " has lean 0.1.0 (image 0123456789ab): the same" \
+    " LOCALDISK1 has lean 0.1.0, the same as the offered image: booting it" \
+    "taking the one that has the offered image:" \
+    "console     : no wait, the local disk was asked for" \
+    "boot        : starting \\EFI\\BOOT\\BOOTX64.EFI from the local disk" \
+    "is there a TCP/IP stack in this firmware" \
+    "not:blockio     : published on handle" \
+    "not:from the attached image" \
+    "not:handoff     : StormBootHostNqn"
+
+BOOT_INTENT=auto BOOT_DISK="$W/lite-other.img" BOOT_STALE="$W/stale.img" WAIT_FOR="is there a TCP/IP stack in this firmware" \
+boot newimage "$host_cpu" "" ok good \
+    "installed   : the image installs lean 0.1.0 (image 0123456789ab)" \
+    " has lean 0.1.0 (image fedcba987654): another image" \
+    "boot        : starting \\EFI\\BOOT\\BOOTX64.EFI from the attached image" \
+    "is there a TCP/IP stack in this firmware" \
+    "not:the same as the offered image" \
+    "not:from the local disk"
+
+BOOT_INTENT=auto BOOT_DISK="$W/lite-half.img" WAIT_FOR="is there a TCP/IP stack in this firmware" \
+boot halfinstall "$host_cpu" "" ok good \
+    "its image is all zeros: the installation did not finish" \
+    "boot        : starting \\EFI\\BOOT\\BOOTX64.EFI from the attached image" \
+    "is there a TCP/IP stack in this firmware" \
+    "not:from the local disk"
+
+BOOT_INTENT=install BOOT_DISK="$W/lite-same.img" WAIT_FOR="is there a TCP/IP stack in this firmware" \
+boot reinstall "$host_cpu" "" ok good \
+    "intent      : install" \
+    "installed   : not compared: an install was asked for, so the image is started" \
+    "boot        : starting \\EFI\\BOOT\\BOOTX64.EFI from the attached image" \
+    "is there a TCP/IP stack in this firmware" \
+    "not:the same as the offered image" \
+    "not:from the local disk"
+printf '%s' "$NVME_PORT" > "$W/nvme.port"
 
 # #108: stormnic-virtio on the media. OVMF's virtio drivers bind the NIC in
 # stormbootx's first pass; the media's driver must take it from them (since

@@ -72,6 +72,7 @@ mod handoff;
 mod handoffguard;
 mod hardware;
 mod installconf;
+mod installed;
 mod localinstall;
 mod intent;
 mod inventory;
@@ -380,6 +381,9 @@ fn run(pass: u32, ask: api::Claim) -> Result<(), Stop> {
     // A fresh install (#262): the drives the install takes are wiped after
     // the claim and before the image's bootloader. Set from the intent.
     let mut fresh = false;
+    // An install somebody asked for (the intent, a command, `maint`): the
+    // image is started whatever the disks have (#291).
+    let mut install_asked = false;
     let (attach, claimed_name) = {
         // Where to attach: the config file, else the compiled floor. Nothing
         // on the network is asked for this — the portal is an appliance
@@ -639,6 +643,7 @@ fn run(pass: u32, ask: api::Claim) -> Result<(), Stop> {
                 chosen = intent::Intent::Fresh;
             }
             fresh = chosen.wipes() && !maint;
+            install_asked = chosen.installs();
             let image = maint.then_some("maint");
             // With `local_when_bootable = true` only, `auto` and every doubt
             // boot the local disk when one can boot (#3). Off by default: the
@@ -1039,6 +1044,23 @@ fn run(pass: u32, ask: api::Claim) -> Result<(), Stop> {
         ns.max_transfer / 1024,
         ns.depth
     );
+
+    // 4a. A disk that already has what this image installs boots instead of
+    //     being installed again (#291: C2NR0Q2 installed twice, its stick
+    //     first in the boot order and its boothost still the installer).
+    //     Read from the attached image before it is published, so nothing
+    //     has to be taken back. Never over an install that was asked for.
+    if install_asked {
+        uefi::println!("installed   : not compared: an install was asked for, so the image is started");
+    } else if let Some(why) = blockio::same_install(&mut ns) {
+        uefi::println!("installed   : {why}");
+        // Closes the connection; the clone claimed for this boot stays the
+        // engine's to collect.
+        drop(ns);
+        ui::skip(ui::Step::Image, &why);
+        ui::skip(ui::Step::Handoff, "");
+        return Err(Stop::Local(why));
+    }
 
     // The host NQN the namespace is attached as, for the initramfs to attach
     // as too (#76). Only once an attach has worked under it.
