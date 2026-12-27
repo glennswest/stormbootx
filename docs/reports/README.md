@@ -22,3 +22,4 @@ One row per stormcos epic snapshot (stormcentral#2035): this repository's code a
 | [2026-12-23](https://github.com/glennswest/stormcos/blob/HEAD/docs/reports/stormcos-size-report-2026-12-23.pdf) | Wednesday | 21,394 | 178 | 172.9 | 124 | no commits |
 | [2026-12-24](https://github.com/glennswest/stormcos/blob/HEAD/docs/reports/stormcos-size-report-2026-12-24.pdf) | Thursday | 21,394 | 178 | 172.9 | 124 | no commits |
 | [2026-12-25](https://github.com/glennswest/stormcos/blob/HEAD/docs/reports/stormcos-size-report-2026-12-25.pdf) | Friday | 21,617 | 180 | 176.8 | 122 | 13 commits, +298 net / 378 added lines in 3.9 h (76 net, 97 added per hour); claude claude-opus-5-6 |
+| [2026-12-26](https://github.com/glennswest/stormcos/blob/HEAD/docs/reports/stormcos-size-report-2026-12-26.pdf) | Saturday | 21,893 | 185 | 178.7 | 123 | 4 commits, +385 net / 405 added lines in 1.8 h (214 net, 225 added per hour); claude claude-opus-5-6 |
