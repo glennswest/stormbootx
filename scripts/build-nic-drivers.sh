@@ -168,7 +168,14 @@ STORMNIC_MLX5_REPO="https://github.com/glennswest/stormnic-mlx5.git"
 # wait at the running speed; #21: the PPLM 25G and 50G FEC admins set as a
 # pair. The same IDs. Driver sha256 c84ea2f0… (its repro-check). Not yet on
 # a card: a rustnic boot of C2NR0Q2 or forge1 leasing over mlx5 is the proof.
-STORMNIC_MLX5_REF="343c35935c4c1830b785875a8cd40392913524ef"
+# 4c770f9 (#292, stormnic-mlx5#15): ExitBootServices bounded: each command
+# waits at most 1 s (was 60 s, per command and function) by the CPU's
+# time-stamp counter, no DISABLE_HCA after an acknowledged panic
+# TEARDOWN_HCA, Bus Master off by a config write. The likely cause, not
+# proven, of C2NR0Q2's 2 silent minutes in ExitBootServices
+# (stormkernel#1167). The same IDs. Driver sha256 7376b398… (its
+# repro-check). Not yet on a card: a C2NR0Q2 boot is the proof.
+STORMNIC_MLX5_REF="4c770f9e8c1da3fd47b8d497cd5999b8f1db45bd"
 STORMNIC_E1000E_REPO="https://github.com/glennswest/stormnic-e1000e.git"
 # d0bc5ec (v0.1.0, #70, stormnic-e1000e#1): SNP for the 82574L and the PCH
 # 82579/I217/I218/I219, 67 device IDs listed from pci.ids 2026.11.06
