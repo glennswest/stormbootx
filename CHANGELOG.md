@@ -3,6 +3,19 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+## [v0.53.0] — 2026-12-29
+
+### Added
+- #293: `stormbootx-lite` knows a second set of kernel, initramfs, command line and pins, in `storm/next/`, and `storm/select`, which names the good set and one to try. The trial is taken out of the file and flushed to the disk before its kernel starts, so a new kernel that hangs or panics is started once and the next start is the good one; when the file cannot be written, the new set is not tried. A set that is not as pinned, or does not start, gives way to the other in the same boot. An ESP with no `storm/select` has one set, `storm/`, as before. `docs/lite-handoff.md` is the contract.
+- #293: ` lite.set=storm` or ` lite.set=storm/next` at the end of the kernel's command line, always, so userspace knows which set started. The pinned file is not changed.
+- #293: an initramfs may be packed with gzip or zstd, in both sets.
+
+### Fixed
+- `stormbootx-lite`'s own console lines no longer panic when the firmware's console refuses text (part of #285; a trial would have been used up with nothing started).
+
+### Tests
+- #293: `tests/lite-ovmf.sh` boots `try` (twice on one disk), `trypanic`, `next`, `trybad`, `goodbad`, `readonly` and `badselect`, and reads `storm/select` back off the disk. It runs in the suite's second job.
+
 ## [v0.52.1] — 2026-12-26
 
 ### Changed

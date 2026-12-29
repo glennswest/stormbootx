@@ -6,7 +6,7 @@
 //! ```text
 //! EFI/BOOT/BOOTX64.EFI   stormbootx-lite (BOOTAA64.EFI on arm64)
 //! storm/kernel           StormKernel, a PE/COFF EFI application (the Linux EFI stub ABI)
-//! storm/initramfs        an uncompressed newc cpio
+//! storm/initramfs        a newc cpio, plain or packed with gzip or zstd
 //! storm/cmdline          one line of printable ASCII, a trailing newline allowed
 //! storm/handoff          this manifest
 //! ```
@@ -33,6 +33,20 @@
 //! as PID 1 from the initramfs, then from the root) with no other `rdinit=`
 //! or `init=` after them to override them.
 //!
+//! A second set of the same four files may lie in `storm/next/` (#293), and
+//! `storm/select` says which one starts:
+//!
+//! ```text
+//! schema = 1
+//! good   = storm
+//! try    = storm/next
+//! ```
+//!
+//! `try` is optional and is tried once: the loader takes the line out of the
+//! file before it starts that set, so the start after it is `good` again
+//! unless userspace has named the new set `good`. With no `storm/select`
+//! there is one set, `storm/`.
+//!
 //! `core` only, and no `crate::` item, so it is tested on the host; the
 //! digest is handed in (`sha256.rs` in the binary):
 //!
@@ -40,11 +54,135 @@
 //! rustc --edition 2021 --test src/litehandoff.rs -o t/litehandoff-test
 //! ```
 
-/// The manifest's path on the ESP, and the files it pins.
-pub const HANDOFF: &str = "storm/handoff";
-pub const KERNEL: &str = "storm/kernel";
-pub const INITRAMFS: &str = "storm/initramfs";
-pub const CMDLINE: &str = "storm/cmdline";
+/// The manifest's name in a set's directory, and the files it pins.
+pub const HANDOFF: &str = "handoff";
+pub const KERNEL: &str = "kernel";
+pub const INITRAMFS: &str = "initramfs";
+pub const CMDLINE: &str = "cmdline";
+
+/// Which set starts (#293), its path on the ESP.
+pub const SELECT: &str = "storm/select";
+/// It must fit one 512-byte sector, so that rewriting it is one write.
+pub const MAX_SELECT: usize = 512;
+
+/// One of the two places a kernel, its initramfs and its command line lie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Set {
+    Storm,
+    Next,
+}
+
+impl Set {
+    /// Its directory on the ESP, as `storm/select` and `lite.set=` name it.
+    pub fn dir(self) -> &'static str {
+        match self {
+            Set::Storm => "storm",
+            Set::Next => "storm/next",
+        }
+    }
+
+    /// Its directory as the firmware names it.
+    pub fn efi_dir(self) -> &'static str {
+        match self {
+            Set::Storm => "\\storm",
+            Set::Next => "\\storm\\next",
+        }
+    }
+
+    pub fn other(self) -> Set {
+        match self {
+            Set::Storm => Set::Next,
+            Set::Next => Set::Storm,
+        }
+    }
+
+    /// What goes at the end of the kernel's command line, so userspace knows
+    /// which set started.
+    pub fn word(self) -> &'static str {
+        match self {
+            Set::Storm => " lite.set=storm",
+            Set::Next => " lite.set=storm/next",
+        }
+    }
+
+    /// Whether `cmdline` with `word` is still within what the kernel keeps.
+    pub fn word_fits(self, cmdline: &str) -> bool {
+        cmdline.len() + self.word().len() <= MAX_CMDLINE
+    }
+
+    fn named(s: &str) -> Option<Set> {
+        [Set::Storm, Set::Next].into_iter().find(|x| x.dir() == s)
+    }
+}
+
+/// The parsed `\storm\select`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Select {
+    pub good: Set,
+    /// The set to try once. `None` too when `try` names `good`.
+    pub trial: Option<Set>,
+}
+
+impl Select {
+    /// The sets in the order they are started, the second only when the first
+    /// does not start. `recorded`: the `try` line is out of the file on the
+    /// disk. A trial that cannot be recorded would be tried for ever, so then
+    /// `good` goes first.
+    pub fn order(&self, recorded: bool) -> [Set; 2] {
+        let first = match self.trial {
+            Some(t) if recorded => t,
+            _ => self.good,
+        };
+        [first, first.other()]
+    }
+}
+
+/// Parse `\storm\select`; the error says what is wrong with it.
+pub fn parse_select(text: &[u8]) -> Result<Select, &'static str> {
+    if text.len() > MAX_SELECT {
+        return Err("it is over 512 bytes");
+    }
+    let text = core::str::from_utf8(text).map_err(|_| "it is not UTF-8")?;
+    let (mut schema, mut good, mut trial) = (None, None, None);
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (k, v) = line.split_once('=').ok_or("a line is not `key = value`")?;
+        let (k, v) = (k.trim(), v.trim());
+        let set = || Set::named(v).ok_or("a set is not `storm` or `storm/next`");
+        let slot_was_set = match k {
+            "schema" => schema.replace(v).is_some(),
+            "good" => good.replace(set()?).is_some(),
+            "try" => trial.replace(set()?).is_some(),
+            _ => return Err("it has a key schema 1 does not have"),
+        };
+        if slot_was_set {
+            return Err("it gives a key twice");
+        }
+    }
+    if schema != Some("1") {
+        return Err("it does not say `schema = 1`");
+    }
+    let good = good.ok_or("it names no good set")?;
+    Ok(Select { good, trial: trial.filter(|t| *t != good) })
+}
+
+/// Take the `try` line out of `\storm\select`'s text: spaces, up to its line
+/// ending, so the file keeps its size and only its one data sector changes.
+/// Whether there was one.
+pub fn blank_try(text: &mut [u8]) -> bool {
+    let mut found = false;
+    for line in text.split_mut(|&c| c == b'\n') {
+        let key = line.split(|&c| c == b'=' || c == b'#').next().unwrap_or(&[]);
+        if key.trim_ascii() == b"try" {
+            line.iter_mut().filter(|c| **c != b'\r').for_each(|c| *c = b' ');
+            found = true;
+        }
+    }
+    found
+}
 
 /// The most each file may be, so a corrupt size cannot ask for all memory.
 pub const MAX_HANDOFF: usize = 4096;
@@ -99,8 +237,9 @@ pub enum Refusal {
     Machine(u16),
     /// The kernel is not an EFI application.
     Subsystem(u16),
-    /// The initramfs does not start with a newc header (`070701`).
-    NotNewc,
+    /// The initramfs starts with none of newc's `070701`, gzip's and zstd's
+    /// magic.
+    NotInitramfs,
     /// The command line is empty, too long, more than one line, or not
     /// printable ASCII.
     CmdlineText,
@@ -111,39 +250,33 @@ pub enum Refusal {
     Init,
 }
 
-impl core::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Refusal::ManifestUnreadable => write!(f, "\\storm\\handoff is not `key = value` lines of UTF-8"),
-            Refusal::Schema => write!(f, "\\storm\\handoff does not say `schema = 1`"),
-            Refusal::UnknownKey => write!(f, "\\storm\\handoff has a key schema 1 does not have"),
-            Refusal::Repeated => write!(f, "\\storm\\handoff gives a key twice"),
-            Refusal::Missing(k) => write!(f, "\\storm\\handoff pins no {k}"),
-            Refusal::BadPin(k) => write!(f, "\\storm\\handoff's {k} is not `<sha256> <bytes>` within its limit"),
-            Refusal::Size(p) => write!(f, "{} is not the size \\storm\\handoff pins", shown(p)),
-            Refusal::Digest(p) => write!(f, "{} does not match \\storm\\handoff's sha256", shown(p)),
-            Refusal::NotPe => write!(f, "\\storm\\kernel is not a PE/COFF image (no MZ, PE or PE32+ header)"),
-            Refusal::Machine(m) => write!(f, "\\storm\\kernel is PE machine {m:#06x}, not this firmware's"),
-            Refusal::Subsystem(s) => write!(f, "\\storm\\kernel is PE subsystem {s}, not an EFI application (10)"),
-            Refusal::NotNewc => write!(f, "\\storm\\initramfs is not an uncompressed newc cpio (no 070701 header)"),
-            Refusal::CmdlineText => write!(
-                f,
-                "\\storm\\cmdline is not one line of printable ASCII, 1 to {MAX_CMDLINE} bytes"
-            ),
-            Refusal::Rdinit => write!(f, "\\storm\\cmdline does not leave `rdinit=/init` as its rdinit="),
-            Refusal::Init => write!(f, "\\storm\\cmdline does not leave `init=/sbin/init` as its init="),
-        }
-    }
-}
+/// A refusal of a set's files, for the console.
+pub struct Said(pub Set, pub Refusal);
 
-/// A pinned file as the firmware names it, for the console.
-pub fn shown(path: &str) -> &'static str {
-    match path {
-        KERNEL => "\\storm\\kernel",
-        INITRAMFS => "\\storm\\initramfs",
-        CMDLINE => "\\storm\\cmdline",
-        HANDOFF => "\\storm\\handoff",
-        _ => "a file",
+impl core::fmt::Display for Said {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let d = self.0.efi_dir();
+        match self.1 {
+            Refusal::ManifestUnreadable => write!(f, "{d}\\handoff is not `key = value` lines of UTF-8"),
+            Refusal::Schema => write!(f, "{d}\\handoff does not say `schema = 1`"),
+            Refusal::UnknownKey => write!(f, "{d}\\handoff has a key schema 1 does not have"),
+            Refusal::Repeated => write!(f, "{d}\\handoff gives a key twice"),
+            Refusal::Missing(k) => write!(f, "{d}\\handoff pins no {k}"),
+            Refusal::BadPin(k) => write!(f, "{d}\\handoff's {k} is not `<sha256> <bytes>` within its limit"),
+            Refusal::Size(n) => write!(f, "{d}\\{n} is not the size {d}\\handoff pins"),
+            Refusal::Digest(n) => write!(f, "{d}\\{n} does not match {d}\\handoff's sha256"),
+            Refusal::NotPe => write!(f, "{d}\\kernel is not a PE/COFF image (no MZ, PE or PE32+ header)"),
+            Refusal::Machine(m) => write!(f, "{d}\\kernel is PE machine {m:#06x}, not this firmware's"),
+            Refusal::Subsystem(s) => write!(f, "{d}\\kernel is PE subsystem {s}, not an EFI application (10)"),
+            Refusal::NotInitramfs => {
+                write!(f, "{d}\\initramfs is not a newc cpio (070701), nor one packed with gzip or zstd")
+            }
+            Refusal::CmdlineText => {
+                write!(f, "{d}\\cmdline is not one line of printable ASCII, 1 to {MAX_CMDLINE} bytes")
+            }
+            Refusal::Rdinit => write!(f, "{d}\\cmdline does not leave `rdinit=/init` as its rdinit="),
+            Refusal::Init => write!(f, "{d}\\cmdline does not leave `init=/sbin/init` as its init="),
+        }
     }
 }
 
@@ -213,12 +346,12 @@ pub fn parse(text: &[u8]) -> Result<Manifest, Refusal> {
 }
 
 /// A file read whole against its pin; `digest` is its SHA-256.
-pub fn check(pin: &Pin, path: &'static str, len: usize, digest: &[u8; 32]) -> Result<(), Refusal> {
+pub fn check(pin: &Pin, name: &'static str, len: usize, digest: &[u8; 32]) -> Result<(), Refusal> {
     if len as u64 != pin.bytes {
-        return Err(Refusal::Size(path));
+        return Err(Refusal::Size(name));
     }
     if *digest != pin.sha256 {
-        return Err(Refusal::Digest(path));
+        return Err(Refusal::Digest(name));
     }
     Ok(())
 }
@@ -253,12 +386,18 @@ pub fn check_kernel(b: &[u8], machine: u16) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The initramfs: an uncompressed newc archive, as Lite generates it.
-pub fn check_initramfs(b: &[u8]) -> Result<(), Refusal> {
-    if b.get(..6) == Some(b"070701") {
-        Ok(())
+/// How an initramfs is packed, by its first bytes: a plain newc archive, or
+/// gzip or zstd, which Linux and StormKernel (stormkernel#466) both unpack.
+/// What is inside a packed one is the kernel's to judge.
+pub fn check_initramfs(b: &[u8]) -> Result<&'static str, Refusal> {
+    if b.starts_with(b"070701") {
+        Ok("newc")
+    } else if b.starts_with(&[0x1f, 0x8b]) {
+        Ok("gzip")
+    } else if b.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        Ok("zstd")
     } else {
-        Err(Refusal::NotNewc)
+        Err(Refusal::NotInitramfs)
     }
 }
 
@@ -374,7 +513,12 @@ mod tests {
         let mut other = abc;
         other[5] ^= 1;
         assert_eq!(check(&pin, KERNEL, 3, &other), Err(Refusal::Digest(KERNEL)));
-        assert_eq!(format!("{}", Refusal::Digest(KERNEL)), "\\storm\\kernel does not match \\storm\\handoff's sha256");
+        let said = |s, r| format!("{}", Said(s, r));
+        assert_eq!(said(Set::Storm, Refusal::Digest(KERNEL)), "\\storm\\kernel does not match \\storm\\handoff's sha256");
+        assert_eq!(
+            said(Set::Next, Refusal::Size(INITRAMFS)),
+            "\\storm\\next\\initramfs is not the size \\storm\\next\\handoff pins"
+        );
     }
 
     /// The smallest PE32+ header the check reads.
@@ -407,11 +551,87 @@ mod tests {
     }
 
     #[test]
-    fn the_initramfs_is_newc() {
-        assert_eq!(check_initramfs(b"07070100000001"), Ok(()));
-        assert_eq!(check_initramfs(b"070707"), Err(Refusal::NotNewc)); // old binary-ish odc
-        assert_eq!(check_initramfs(&[0x1f, 0x8b, 8]), Err(Refusal::NotNewc)); // gzip
-        assert_eq!(check_initramfs(b""), Err(Refusal::NotNewc));
+    fn the_initramfs_is_newc_gzip_or_zstd() {
+        assert_eq!(check_initramfs(b"07070100000001"), Ok("newc"));
+        assert_eq!(check_initramfs(&[0x1f, 0x8b, 8]), Ok("gzip"));
+        assert_eq!(check_initramfs(&[0x28, 0xb5, 0x2f, 0xfd, 0]), Ok("zstd"));
+        assert_eq!(check_initramfs(b"070707"), Err(Refusal::NotInitramfs)); // odc
+        assert_eq!(check_initramfs(&[0xfd, b'7', b'z', b'X', b'Z', 0]), Err(Refusal::NotInitramfs)); // xz
+        assert_eq!(check_initramfs(&[0x28, 0xb5, 0x2f]), Err(Refusal::NotInitramfs));
+        assert_eq!(check_initramfs(b""), Err(Refusal::NotInitramfs));
+    }
+
+    #[test]
+    fn select_names_the_good_set_and_the_trial() {
+        let p = |s: &str| parse_select(s.as_bytes());
+        let sel = |good, trial| Ok(Select { good, trial });
+        assert_eq!(p("schema = 1\ngood = storm\n"), sel(Set::Storm, None));
+        assert_eq!(p("schema=1\r\ngood=storm/next\r\n"), sel(Set::Next, None));
+        assert_eq!(p("# x\nschema = 1\ngood = storm\ntry = storm/next # new\n"), sel(Set::Storm, Some(Set::Next)));
+        assert_eq!(p("try = storm\ngood = storm/next\nschema = 1"), sel(Set::Next, Some(Set::Storm)));
+        // Padded to the whole sector, as userspace is told to write it.
+        assert_eq!(p(&format!("{:\n<512}", "schema = 1\ngood = storm/next\n")), sel(Set::Next, None));
+        // Trying the good set is no trial.
+        assert_eq!(p("schema = 1\ngood = storm\ntry = storm\n"), sel(Set::Storm, None));
+        for bad in [
+            "",
+            "good = storm\n",
+            "schema = 2\ngood = storm\n",
+            "schema = 1\ntry = storm/next\n",
+            "schema = 1\ngood = storm/\n",
+            "schema = 1\ngood = next\n",
+            "schema = 1\ngood = storm\ntry =\n",
+            "schema = 1\ngood = storm\ngood = storm/next\n",
+            "schema = 1\ngood = storm\ntries = 1\n",
+            "schema = 1\ngood\n",
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+        assert!(parse_select(&[0xff; 4]).is_err());
+        assert!(p(&format!("schema = 1\ngood = storm\n#{}", "x".repeat(MAX_SELECT))).is_err());
+    }
+
+    #[test]
+    fn a_trial_is_first_only_once_it_is_recorded() {
+        let s = Select { good: Set::Storm, trial: Some(Set::Next) };
+        assert_eq!(s.order(true), [Set::Next, Set::Storm]);
+        assert_eq!(s.order(false), [Set::Storm, Set::Next]);
+        let s = Select { good: Set::Next, trial: None };
+        assert_eq!(s.order(true), [Set::Next, Set::Storm]);
+        assert_eq!(s.order(false), [Set::Next, Set::Storm]);
+    }
+
+    #[test]
+    fn the_try_line_goes_and_the_file_keeps_its_size() {
+        for (text, good) in [
+            ("schema = 1\ngood = storm\ntry = storm/next\n", Set::Storm),
+            ("schema = 1\r\ntry=storm # once\r\ngood = storm/next\r\n", Set::Next),
+            ("  try = storm/next\nschema = 1\n# try = this\ngood = storm", Set::Storm),
+            ("schema = 1\ngood = storm\ntry = storm/next", Set::Storm),
+        ] {
+            let mut b = text.as_bytes().to_vec();
+            assert!(blank_try(&mut b), "{text:?}");
+            assert_eq!(b.len(), text.len());
+            assert_eq!(parse_select(&b), Ok(Select { good, trial: None }), "{text:?}");
+            let left = b.clone();
+            assert!(!blank_try(&mut b));
+            assert_eq!(b, left);
+        }
+        let mut b = b"schema = 1\ngood = storm # try = no\n".to_vec();
+        assert!(!blank_try(&mut b));
+    }
+
+    #[test]
+    fn the_set_s_word_fits_the_command_line() {
+        assert_eq!(Set::Storm.word(), " lite.set=storm");
+        assert_eq!(Set::Next.word(), " lite.set=storm/next");
+        for s in [Set::Storm, Set::Next] {
+            assert_eq!(s.word(), format!(" lite.set={}", s.dir()));
+            assert_eq!(s.efi_dir(), format!("\\{}", s.dir().replace('/', "\\")));
+            let room = MAX_CMDLINE - s.word().len();
+            assert!(s.word_fits(&"x".repeat(room)));
+            assert!(!s.word_fits(&"x".repeat(room + 1)));
+        }
     }
 
     #[test]

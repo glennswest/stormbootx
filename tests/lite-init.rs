@@ -40,6 +40,12 @@ fn main() {
         String::from("(proc not mounted)")
     };
     line(format!("lite-init: /proc/cmdline = {}\n", cmd.trim_end_matches('\n')));
+    // PID 1 going away is a kernel panic: a bad new kernel, as #293's trial
+    // sees it.
+    if cmd.split_ascii_whitespace().any(|w| w == "lite-init.die") {
+        line(String::from("lite-init: dying, as told\n"));
+        std::process::exit(1);
+    }
     line(String::from("lite-init: powering off\n"));
     // SAFETY: plain syscalls; PID 1 may power off.
     unsafe {
