@@ -145,6 +145,12 @@ pub fn choose_portal(found: &[(usize, RootPath)]) -> PortalChoice {
     }
 }
 
+/// Whether the chosen portal is an address this machine itself leased: the
+/// machine is its own forge, and no engine answers before its OS is up (#289).
+pub fn is_own_address(portal: [u8; 4], leased: &[[u8; 4]]) -> bool {
+    leased.contains(&portal)
+}
+
 /// The MTU an Ethernet interface runs at when DHCP names none (RFC 894).
 pub const DEFAULT_MTU: u32 = 1500;
 
@@ -528,6 +534,14 @@ mod tests {
         );
         // A choice nobody can read wins over one that can: never claim.
         assert_eq!(choose_portal(&[(0, Portal(f1)), (1, Bad)]), PortalChoice::Bad { nic: 1 });
+    }
+
+    #[test]
+    fn a_machine_is_its_own_forge_when_the_portal_is_its_lease() {
+        let f1 = [192, 168, 31, 203];
+        assert!(is_own_address(f1, &[[192, 168, 16, 7], f1]));
+        assert!(!is_own_address(f1, &[[192, 168, 31, 20]]));
+        assert!(!is_own_address(f1, &[]));
     }
 
     #[test]

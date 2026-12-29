@@ -56,6 +56,21 @@ say "building v0.35.0 with the test key compiled in"
 cp "${CARGO_TARGET_DIR:-$ROOT/target}/x86_64-unknown-uefi/release/stormbootx.efi" "$T/stormbootx-0350.efi"
 sed 's/$/\r/' "$T/legacy/media/startup.nsh" > "$T/legacy/media/startup.nsh.crlf"
 
-UPDATE_KEY="$T/key.pem" LEGACY_EFI="$T/stormbootx-0350.efi" \
+# #289: the releases the blades' sticks carry, as each laid itself down. The
+# ISO's boot writes those sticks; their own binaries are never started.
+mkdir "$T/old"
+for v in 0.12.0 0.24.0 0.43.0; do
+    git -C "$ROOT" rev-parse -q --verify "refs/tags/v$v" >/dev/null ||
+        git -C "$ROOT" fetch --no-tags "${STORMBOOTX_REPO:-https://github.com/glennswest/stormbootx}" \
+            "refs/tags/v$v:refs/tags/v$v"
+    mkdir -p "$T/old/$v/src"
+    git -C "$ROOT" archive "v$v" | tar -x -C "$T/old/$v/src"
+    say "building v$v"
+    ( cd "$T/old/$v/src" && STORMBOOTX_BUILD="old-$v" \
+        cargo build --locked --release --target x86_64-unknown-uefi --bin stormbootx )
+    cp "${CARGO_TARGET_DIR:-$T/old/$v/src/target}/x86_64-unknown-uefi/release/stormbootx.efi" "$T/old/$v/"
+done
+
+OLD_RELEASES="$T/old" UPDATE_KEY="$T/key.pem" LEGACY_EFI="$T/stormbootx-0350.efi" \
     LEGACY_ROOT="$T/legacy" \
     "$ROOT/tests/net-ovmf.sh" "$T/stormbootx-testkey.efi" "$PAYLOAD"

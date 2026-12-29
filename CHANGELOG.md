@@ -3,6 +3,14 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+## [v0.53.1] — 2026-12-29
+
+### Fixed
+- **A machine that is its own forge boots its local disk at once, and its stick can take a release** (#289). forge1's DHCP reservation names 192.168.31.203 in option 17, which is forge1 itself. Its engine starts with its own OS, so stormbootx waited for an engine that could not answer, held 120 s, and a self-update's trial, which waits for an attach, always failed: serial 18 (v0.50.1) was put back on 2026-12-26. When the portal is an address this machine leased, nothing is asked or claimed, the local disk boots with no hold, and a release on trial passes. With no local disk that boots it still stops with the reason, and the trial does not pass.
+
+### Tests
+- net-ovmf: `own-forge`, `own-forge-nodisk`. update-ovmf: `own-nodisk`, `own-forge`; `restick` also updates sticks laid down by the real v0.12.0, v0.24.0 and v0.43.0, the releases on server3, server2/server4 and server8, and each passes its trial alone.
+
 ## [v0.53.0] — 2026-12-29
 
 ### Added

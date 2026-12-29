@@ -446,6 +446,12 @@ fn run(pass: u32, ask: api::Claim) -> Result<(), Stop> {
                         iface: None,
                     }
                 }
+                Ok(_) if dnsname::is_own_address(cfg.portal, &net::addresses()) => {
+                    // A command the API took is done first, as at the
+                    // checkpoint this boot never reaches (#167).
+                    after_command(api::checkpoint(false))?;
+                    return Err(own_forge(cfg.portal, stated.as_deref()));
+                }
                 Ok(how) => {
                     let explicit = how == Portal::Dhcp;
                     let [a, b, c, d] = cfg.portal;
@@ -1177,6 +1183,36 @@ fn choose_portal(cfg: &mut config::Config) -> Result<Portal, String> {
             raw(nic),
             dnsname::PORTAL_SCHEME
         )),
+    }
+}
+
+/// The portal is an address one of this machine's own NICs leased: it is its
+/// own forge (#289; forge1, whose reservation names 192.168.31.203 as every
+/// blade's does). Its engine runs once its own OS is up, so nobody answers
+/// now and nobody will: nothing is asked or claimed, and the local disk
+/// boots without the hold a dead forge gets. With a disk that boots, that is
+/// all a boot of this machine ever does, so a medium on trial passes it here;
+/// waiting for an attach failed every release on forge1's stick.
+fn own_forge(portal: [u8; 4], stated: Option<&str>) -> Stop {
+    let why = format!("the portal {} is this machine's own address: it is its own forge, nothing claimed", dotted(portal));
+    uefi::println!("portal      : {} is this machine's own address; its engine is not up before its OS", dotted(portal));
+    match blockio::local_bootloader() {
+        Ok(found) => {
+            uefi::println!("local       : {found}");
+            ui::skip(ui::Step::Engine, "this machine is its own forge");
+            ui::skip(ui::Step::Intent, "");
+            ui::skip(ui::Step::Claim, "nothing claimed: this machine is its own forge");
+            ui::skip(ui::Step::Image, "");
+            ui::skip(ui::Step::Handoff, "");
+            selfupdate::mark_good("this machine is its own forge and its local disk boots");
+            handoff::set_tag(stated);
+            Stop::Local(why)
+        }
+        Err(e) => {
+            let why = format!("{why}, and no local disk boots ({e})");
+            ui::fail(ui::Step::Engine, &why);
+            Stop::Failed(why)
+        }
     }
 }
 

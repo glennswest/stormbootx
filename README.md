@@ -811,7 +811,8 @@ stormcentral#279.
 - **The trial.** The new binary counts its starts
   (`update : serial 6 on trial, start 1 of 2; it must reach an attach`) and
   passes once it has attached an image, or the engine answered a `local`
-  intent (`update : serial 6 passed its trial (attached); it stays`). After
+  intent (`update : serial 6 passed its trial (attached); it stays`), or the
+  machine is its own forge and has a local disk that boots (#289). After
   two starts without that, the third names the good payload in the boot
   record again, deletes the failed one, puts every other changed file back
   from `*.prev`, marks the serial failed on this medium, and chain-loads the
@@ -1737,6 +1738,16 @@ an engine that does not answer there, or an NVMe/TCP port there that takes
 no connection. Other root paths (`iscsi:` for iPXE) are ignored, and option
 66 is never read: microdns sends it pool-wide as the PXE TFTP server. A
 pinned medium (`claim = no`) reads none of it.
+
+**A machine that is its own forge** (#289; forge1). When the portal, from
+option 17 or the medium, is an address one of this machine's own NICs leased,
+no engine can answer: it starts with the machine's own OS. stormbootx asks
+and claims nothing and boots the local disk at once, without the hold. With no
+local disk that boots, it stops with that reason, as any failure does:
+
+```
+portal      : 192.168.31.203 is this machine's own address; its engine is not up before its OS
+```
 
 The portal defaults to `192.168.31.203` (forge1, #289; the old forge, `192.168.31.202`, is archived). Since stormblock v17.0.0 the
 engine API requires a token for everything except `POST

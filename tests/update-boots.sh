@@ -594,6 +594,8 @@ state_has "serial = 5"
 # ISO's boot takes serial 5 to the first two as they would themselves, says
 # why it leaves the third, and goes on to its own attach. A second ISO boot
 # changes nothing (both on trial). Then each stick, alone, passes its trial.
+# Beside them (#289) the real layouts of the releases on the blades' sticks:
+# v0.12.0 (no version line, no update =), v0.24.0 and v0.43.0.
 ISO="$W/restick.iso"
 "$ROOT/scripts/build-boot-agent.sh" --iso "${agent[@]}" --output "$ISO" >/dev/null
 OLD_STICK="$W/stick-old.img" NEW_STICK="$W/stick-new.img" PIN_STICK="$W/stick-pin.img"
@@ -610,6 +612,20 @@ fi
 "$ROOT/scripts/build-boot-agent.sh" "${agent[@]}" --output "$PIN_STICK" >/dev/null
 printf 'update = off\r\n' > "$W/local.conf"
 mcopy -o -i "$PIN_STICK@@$OFF" "$W/local.conf" ::/stormboot/local.conf
+# OLD_RELEASES (update-ovmf.sh): a directory with <version>/stormbootx.efi and
+# <version>/src, each release's own binary and packaging script.
+blade_sticks=() blade_vers=() blade_args=() blade_want=()
+for v in ${OLD_RELEASES:+0.12.0 0.24.0 0.43.0}; do
+    s="$W/stick-$v.img" o=(--binary "$OLD_RELEASES/$v/stormbootx.efi" --engine 10.0.2.2 --api-port "$PORT"
+                           --port "$NVME_PORT" --nsid 1 --ntp "10.0.2.2:$NTP_PORT")
+    said=$v
+    if [[ $v == 0.12.0 ]]; then said=0.0.0; else o+=(--update "$URL"); fi
+    "$OLD_RELEASES/$v/src/scripts/build-boot-agent.sh" "${o[@]}" --output "$s" >/dev/null
+    blade_args+=(-drive "if=none,id=b${#blade_sticks[@]},format=raw,file=$s"
+                 -device "usb-storage,bus=xhci.0,drive=b${#blade_sticks[@]},removable=on,bootindex=$((5 + ${#blade_sticks[@]}))")
+    blade_sticks+=("$s"); blade_vers+=("$v")
+    blade_want+=(": v$said -> v$TV (golden-stormbootx-test-5, serial 5), ")
+done
 sha256sum "$PIN_STICK" "$ISO" > "$W/restick.before"
 release 5 "$UPDATE_KEY"
 cp "$OVMF_VARS" "$W/update.vars"
@@ -618,22 +634,24 @@ IMG=$OLD_STICK
 medium=(-device virtio-scsi-pci,id=rs0
         -drive if=none,id=rcd,media=cdrom,readonly=on,format=raw,file="$ISO"
         -device scsi-cd,bus=rs0.0,drive=rcd,bootindex=1
-        -device qemu-xhci,id=xhci
+        -device qemu-xhci,id=xhci,p2=8,p3=8
         -device usb-storage,bus=xhci.0,drive=m0,removable=on,bootindex=2
         -drive if=none,id=m1,format=raw,file="$NEW_STICK"
         -device usb-storage,bus=xhci.0,drive=m1,removable=off,bootindex=3
         -drive if=none,id=m2,format=raw,file="$PIN_STICK"
-        -device usb-storage,bus=xhci.0,drive=m2,removable=on,bootindex=4)
+        -device usb-storage,bus=xhci.0,drive=m2,removable=on,bootindex=4
+        "${blade_args[@]}")
 uboot restick "${attached[@]}" \
     "update      : the boot medium is read-only (an ISO or virtual media); not updated" \
     ": v$old_v -> v$TV (golden-stormbootx-test-5, serial 5), " \
     ": v$VERSION -> v$TV (golden-stormbootx-test-5, serial 5), " \
     "; its trial starts when the machine boots from it" \
     ": pinned (update = off); left as it is" \
+    "${blade_want[@]}" \
     "not:restarting into it" \
     "not:on trial, start"
-[[ $(grep -c "^update      : stick .* -> v$TV " "$W/u-restick.txt") == 2 ]] \
-    || die "[restick] not exactly two sticks updated"
+[[ $(grep -c "^update      : stick .* -> v$TV " "$W/u-restick.txt") == $((2 + ${#blade_sticks[@]})) ]] \
+    || die "[restick] not every stick but the pinned one updated"
 same /EFI/BOOT/BOOTX64.EFI "$W/rel5/EFI/BOOT/BOOTX64.EFI"
 same /stormboot/stormbootx.efi "$W/rel5/stormboot/stormbootx.efi"
 same /stormboot/drivers/README.txt "$W/rel5/stormboot/drivers/README.txt"
@@ -645,15 +663,23 @@ same /stormboot/payload/5.efi "$W/rel5/stormboot/stormbootx.efi"
 newest stormboot/payload/5.efi
 state_has "trial = 5 0"
 state_has "good = stormboot/stormbootx.efi"
+for s in "${blade_sticks[@]}"; do
+    IMG=$s
+    say "[restick] $(basename "$s")"
+    same /EFI/BOOT/BOOTX64.EFI "$W/rel5/EFI/BOOT/BOOTX64.EFI"
+    same /stormboot/stormbootx.efi "$W/rel5/stormboot/stormbootx.efi"
+    same /stormboot/stormboot.conf "$W/rel5/stormboot/stormboot.conf"
+    state_has "trial = 5 0"
+done
 IMG=$OLD_STICK
-sha256sum "$OLD_STICK" "$NEW_STICK" >> "$W/restick.before"
+sha256sum "$OLD_STICK" "$NEW_STICK" "${blade_sticks[@]}" >> "$W/restick.before"
 uboot restickagain "${attached[@]}" \
     ": serial 5 is on trial; nothing new until the machine has booted from it" \
     "not: -> v$TV"
 sha256sum -c --quiet "$W/restick.before" || die "[restick] the ISO, the pinned stick or a stick on trial changed"
 say "[restick] the ISO and the pinned stick are as they were, and a stick on trial is not written"
 medium=("${stick_alone[@]}")
-for stick in "$OLD_STICK" "$NEW_STICK"; do
+for stick in "$OLD_STICK" "$NEW_STICK" "${blade_sticks[@]}"; do
     IMG=$stick
     cp "$OVMF_VARS" "$W/update.vars"
     uboot "$(basename "$stick" .img)" "${attached[@]}" \
@@ -662,3 +688,39 @@ for stick in "$OLD_STICK" "$NEW_STICK"; do
         "update      : serial 5 passed its trial (attached); it stays"
     state_has "serial = 5"
 done
+
+# #289, forge1's stick: a machine that is its own forge never attaches, so a
+# trial that waited for an attach failed every release there (serial 18, on
+# 2026-12-25 and 26). `portal =` is the guest's own lease (10.0.2.15) and the
+# local disk boots: the release is taken and passes its trial. The same medium
+# with no disk that boots must not pass it.
+truncate -s 40M "$W/own-disk.img"
+printf 'label: gpt\nstart=2048, size=32768, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n' \
+    | sfdisk --quiet "$W/own-disk.img"
+rm -f "$W/own-esp.img"
+mkfs.fat -C -F 16 -n LOCALESP "$W/own-esp.img" 16384 >/dev/null
+mmd -i "$W/own-esp.img" ::/EFI ::/EFI/BOOT
+mcopy -i "$W/own-esp.img" "$PAYLOAD" ::/EFI/BOOT/BOOTX64.EFI
+dd if="$W/own-esp.img" of="$W/own-disk.img" bs=1M seek=1 conv=notrunc status=none
+IMG="$W/own.img"
+"$ROOT/scripts/build-boot-agent.sh" "${agent[@]}" --output "$IMG" >/dev/null
+printf 'portal = 10.0.2.15\r\n' > "$W/local.conf"
+mcopy -o -i "$IMG@@$OFF" "$W/local.conf" ::/stormboot/local.conf
+cp "$OVMF_VARS" "$W/update.vars"
+uboot own-nodisk \
+    "update      : serial 5 on trial, start 1 of 2; it must reach an attach" \
+    "it is its own forge, nothing claimed, and no local disk boots (" \
+    "not:passed its trial" \
+    "not-stub:/claim"
+state_has "trial = 5 1"
+medium=("${stick_alone[@]}" -drive "if=none,id=own,format=raw,file=$W/own-disk.img"
+        -device virtio-blk-pci,drive=own,bootindex=5)
+uboot own-forge \
+    "update      : serial 5 on trial, start 2 of 2; it must reach an attach" \
+    "portal      : 10.0.2.15 is this machine's own address; its engine is not up before its OS" \
+    "update      : serial 5 passed its trial (this machine is its own forge and its local disk boots); it stays" \
+    "no network boot: the portal 10.0.2.15 is this machine's own address: it is its own forge, nothing claimed" \
+    "not-stub:/claim"
+state_has "serial = 5"
+on_disk /stormboot/state | grep -q '^trial' && die "[own-forge] the state still has a trial"
+medium=("${stick_alone[@]}")

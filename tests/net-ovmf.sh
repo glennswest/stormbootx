@@ -1650,6 +1650,33 @@ boot localdisk "$host_cpu" "" ok good \
     "is there a TCP/IP stack in this firmware"
 fall_through_within localdisk 0 300
 
+# own-forge (#289): the reservation names the address this machine itself
+# leases, as forge1's does. Nobody is asked (the medium's engine is up and
+# would answer), nothing is claimed, and the local disk boots at once.
+# own-forge-nodisk: the same with no disk that boots stops with its reason.
+BOOT_ROOTPATH="stormboot://10.9.0.10" BOOT_CONF="boot_port = off" BOOT_SYSLOG=off \
+BOOT_DISK="$W/localboot.img" WAIT_FOR="is there a TCP/IP stack in this firmware" \
+boot own-forge "$host_cpu" "" ok good \
+    "portal      : 10.9.0.10 (DHCP option 17 on nic 1: stormboot://10.9.0.10; the medium names 10.0.2.2" \
+    "portal      : 10.9.0.10 is this machine's own address; its engine is not up before its OS" \
+    "no network boot: the portal 10.9.0.10 is this machine's own address: it is its own forge, nothing claimed" \
+    "console     : no wait, the local disk was asked for" \
+    "not:did not answer" \
+    "not:claim       : boothost/" \
+    "not-stub:GET /api/v1/health" \
+    "not-stub:/intent" \
+    "not-stub:/claim" \
+    "boot        : starting \\EFI\\BOOT\\BOOTX64.EFI from the local disk" \
+    "is there a TCP/IP stack in this firmware"
+fall_through_within own-forge 0 300
+
+BOOT_ROOTPATH="stormboot://10.9.0.10" BOOT_CONF="boot_port = off" BOOT_SYSLOG=off \
+boot own-forge-nodisk "$host_cpu" "" ok good \
+    "it is its own forge, nothing claimed, and no local disk boots (" \
+    "not:claim       : boothost/" \
+    "not-stub:GET /api/v1/health" \
+    "not-stub:/claim"
+
 BOOT_INTENT=local BOOT_DISK="$W/localboot.img" BOOT_KEY=c WAIT_FOR="stormbootx console\\." \
 boot localdisk-key "$host_cpu" "" ok good \
     "console     : no wait, the local disk was asked for" \
