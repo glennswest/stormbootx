@@ -189,7 +189,7 @@ fn record_trial(root: &mut Directory, old: &[u8]) -> Result<(), String> {
 /// Disconnecting the driver drops that cache. No file of ours may be open.
 fn remount(volume: Handle) {
     let off = boot::disconnect_controller(volume, None, None);
-    let on = boot::connect_controller(volume, None, None, true);
+    let on = boot::connect_controller(volume, &[], None, true);
     if let Err(e) = off.and(on) {
         say(&format!("mounting the volume again: {:?}", e.status()));
     }
