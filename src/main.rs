@@ -447,6 +447,7 @@ fn run(pass: u32, ask: api::Claim) -> Result<(), Stop> {
                     }
                 }
                 Ok(_) if dnsname::is_own_address(cfg.portal, &net::addresses()) => {
+                    profile::mark("lease");
                     // A command the API took is done first, as at the
                     // checkpoint this boot never reaches (#167).
                     after_command(api::checkpoint(false))?;
