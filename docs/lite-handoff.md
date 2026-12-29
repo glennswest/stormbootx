@@ -23,7 +23,7 @@ commit>` stamps the banner; without it the banner says `unstamped`.
 **How Lite pins it.** The `efi_loader` role names project `stormbootx` (or
 `stormbootx-arm64` for the AArch64 candidate, as Lite's assembler already
 does), a full commit of this repository at or after the release that
-carries it (v0.49.0), the `.efi`'s SHA-256, and its path. Build it from a
+carries it (v0.49.0; v0.53.0 for `storm/select`), the `.efi`'s SHA-256, and its path. Build it from a
 clean checkout of that commit.
 
 ## The ESP
