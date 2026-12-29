@@ -14,7 +14,7 @@
 - `stormbootx-lite`'s own console lines no longer panic when the firmware's console refuses text (part of #285; a trial would have been used up with nothing started).
 
 ### Tests
-- #293: `tests/lite-ovmf.sh` boots `try` (twice on one disk), `trypanic`, `next`, `trybad`, `goodbad`, `readonly` and `badselect`, and reads `storm/select` back off the disk. It runs in the suite's second job.
+- #293: `tests/lite-ovmf.sh` boots `try` (twice on one disk), `trypanic`, `next`, `trybad`, `goodbad`, `readonly` and `badselect`, and reads `storm/select` back off the disk. It runs in the second of what were two suite jobs, the third since #290's split of the first.
 
 ## [v0.52.1] — 2026-12-26
 

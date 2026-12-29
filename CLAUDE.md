@@ -63,7 +63,16 @@ sc-build 'cargo build --release --target x86_64-unknown-uefi && mkdir -p t && \
   SECOND_CD=1 SCREEN_PNG=1 LIMIT=180 tests/shell-ovmf.sh t/s.iso old "returning to what started it" && \
   SECOND_CD=1 LIMIT=180 tests/shell-ovmf.sh t/s.iso ovmf "returning to what started it" && \
   STALE_GUARD=1 SECOND_CD=1 LIMIT=180 tests/shell-ovmf.sh t/s.iso old "returning to what started it" && \
-  tests/screen-ovmf.sh t/s.iso && \
+  tests/screen-ovmf.sh t/s.iso'
+```
+
+The suite is three jobs (#290): in one it passed sc-build's 60-minute limit,
+and on 2026-12-29 the first of two did. All must pass. The media goldens and
+the boots from them, the laptop and arm64 boots among them:
+
+```bash
+sc-build 'cargo build --release --target x86_64-unknown-uefi && mkdir -p t && \
+  R=${CARGO_TARGET_DIR:-target}/x86_64-unknown-uefi/release && \
   tests/stick.sh && deploy/build-golden.sh stormbootx-stick $PWD/t/stick && \
   STORMBOOTX_FW_MEDIA=1 deploy/build-golden.sh stormbootx $PWD/t/fw && scripts/build-stormboot-serve.sh $PWD/t/serve && \
   tests/usb-layout.sh t/fw/boot/stormbootx-usb.img t/fw/media && ! tests/usb-layout.sh t/fw/boot/stormbootx.img && \
@@ -85,8 +94,7 @@ sc-build 'cargo build --release --target x86_64-unknown-uefi && mkdir -p t && \
     tests/net-ovmf.sh t/arm/bin/stormbootx.efi ${CARGO_TARGET_DIR:-target}/aarch64-unknown-uefi/release/tcp4probe.efi'
 ```
 
-The suite is two jobs since #290: in one it passed sc-build's 60-minute limit
-and was killed in `dist-ovmf`. Both must pass. The second (with `repro.sh`
+The third (with `repro.sh`
 since #292: the first had reached 3282 s; with `lite-ovmf.sh` since #293):
 
 ```bash
