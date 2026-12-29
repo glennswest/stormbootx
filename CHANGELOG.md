@@ -26,6 +26,8 @@
 
 ## [v0.52.1] — 2026-12-26
 
+Not tagged and no image of its own: first shipped in v0.53.1.
+
 ### Changed
 - #292: the rustnic media carry stormnic-mlx5 4c770f9 (was 343c359): at ExitBootServices each firmware command waits at most 1 s, not 60 s, `DISABLE_HCA` is not sent after an acknowledged panic `TEARDOWN_HCA`, the waits count the CPU's time-stamp counter, and Bus Master goes off by a config write (stormnic-mlx5#15). It is the likely cause of the 2 silent minutes on C2NR0Q2's handoff; not yet run on a ConnectX card.
 
