@@ -94,7 +94,9 @@ that it lies in one sector and a write leaves the old text or the new.
 
 - **The trial is used up before it starts.** The loader overwrites the `try`
   line with spaces (the file keeps its size), flushes, and reads it back. Only
-  then does it read the set. A kernel that panics comes back on `good` by
+  then does it read the set. When the write fails it has the firmware mount
+  the volume afresh, since EDK2's FAT driver fails every open after a failed
+  write, and starts `good`. A kernel that panics comes back on `good` by
   itself if its command line has `panic=`; one that hangs needs one reset.
 - **A set that does not start gives way to the other**, in the same boot: a file
   that is missing or not as pinned, a kernel `LoadImage` refuses, one that

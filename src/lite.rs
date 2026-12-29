@@ -183,6 +183,18 @@ fn record_trial(root: &mut Directory, old: &[u8]) -> Result<(), String> {
     }
 }
 
+/// Have the firmware mount the volume afresh. After a write that failed, EDK2's
+/// FAT driver keeps the sector it could not write and tries it again on every
+/// call, so each later open of the volume fails too, and no set could be read.
+/// Disconnecting the driver drops that cache. No file of ours may be open.
+fn remount(volume: Handle) {
+    let off = boot::disconnect_controller(volume, None, None);
+    let on = boot::connect_controller(volume, None, None, true);
+    if let Err(e) = off.and(on) {
+        say(&format!("mounting the volume again: {:?}", e.status()));
+    }
+}
+
 /// The sets to start, in order, from `\storm\select`; a trial is recorded as
 /// used before this returns it first.
 fn choose(volume: Handle) -> Result<Vec<lh::Set>, String> {
@@ -211,10 +223,15 @@ fn choose(volume: Handle) -> Result<Vec<lh::Set>, String> {
                 recorded = true;
                 say(&format!("\\storm\\select: trying {} once; the start after this one is {good}", t.efi_dir()));
             }
-            Err(e) => say(&format!(
-                "\\storm\\select cannot be written ({e}): {} is not tried, {good} starts",
-                t.efi_dir()
-            )),
+            Err(e) => {
+                say(&format!(
+                    "\\storm\\select cannot be written ({e}): {} is not tried, {good} starts",
+                    t.efi_dir()
+                ));
+                drop(root);
+                drop(fs);
+                remount(volume);
+            }
         },
     }
     Ok(select.order(recorded).to_vec())
