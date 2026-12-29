@@ -97,6 +97,8 @@ struct State {
     record_said: u64,
     /// The hold after a failed boot, read with the rest of the media.
     hold: (Hold, u64, &'static str),
+    /// Seconds until the hold ends by itself, for `/status` (#294).
+    left: Option<u64>,
 }
 
 struct Global(UnsafeCell<Option<State>>);
@@ -168,6 +170,7 @@ pub fn init() {
             engine: None,
             record_said: 0,
             hold: read_policy(),
+            left: None,
         })
     };
 }
@@ -191,6 +194,7 @@ pub fn phase(p: &'static str, detail: &str) {
     if let Some(s) = st() {
         s.phase = p;
         s.detail = detail.to_string();
+        s.left = None;
     }
 }
 
@@ -263,11 +267,12 @@ fn status_json(s: &State, addrs: &[[u8; 4]]) -> String {
     let addrs: Vec<String> = addrs.iter().map(|a| format!("\"{}\"", ip(*a))).collect();
     format!(
         "{{\"agent\":\"stormbootx\",\"version\":\"{}\",\"commit\":\"{}\",\"phase\":\"{}\",\"detail\":\"{}\",\
-         \"names\":[{}],\"addresses\":[{}],\"command_id\":{},\"pending\":{},\"last\":{}}}",
+         \"hold_left_s\":{},\"names\":[{}],\"addresses\":[{}],\"command_id\":{},\"pending\":{},\"last\":{}}}",
         env!("CARGO_PKG_VERSION"),
         option_env!("STORMBOOTX_BUILD").unwrap_or("unstamped"),
         s.phase,
         command::escape(&s.detail),
+        s.left.map_or_else(|| String::from("null"), |n| n.to_string()),
         names.join(","),
         addrs.join(","),
         match &s.floor {
@@ -652,7 +657,6 @@ pub fn hold(why: &str, how: Hold, retry_min: u64) -> After {
         if retry_min > 0 { format!("; the boot again every {retry_min} min") } else { String::new() }
     );
     ui::problem(why);
-    ui::next(&format!("holding: API at {}  (L: the local disk now)", at.join(", ")));
     netlog::flush();
 
     // Every deadline is on the stack's clock (d5f305f99f7a, #238): a record
@@ -665,9 +669,33 @@ pub fn hold(why: &str, how: Hold, retry_min: u64) -> After {
         Hold::Secs(n) => Some(start + n * 1000),
         _ => None,
     };
+    // Where the API listens and how long is left, on the screen every second
+    // (#294): forge1's said `holding` and an address and not that it had two
+    // minutes, and was read as a machine that waits for a command.
+    let mut up = addrs;
+    let mut shown_at = 0;
     loop {
         net::pump(100);
         let now = net::now_ms();
+        if now >= shown_at {
+            shown_at = now + 1000;
+            let left = |at: Option<u64>| at.map(|t| t.saturating_sub(now).div_ceil(1000));
+            let (end, again) = (left(end_at(how)), left(retry_at));
+            if let Some(s) = st() {
+                s.left = end;
+            }
+            let at = net::api_addresses();
+            let text: Vec<String> = at.iter().map(|a| ip(*a)).collect();
+            if at != up {
+                if text.is_empty() {
+                    uefi::println!("hold        : the API is not listening: no NIC holds a lease");
+                } else {
+                    uefi::println!("hold        : the API is now at {} port {port}", text.join(", "));
+                }
+                up = at;
+            }
+            ui::next(&command::hold_text(end, again, &text, port));
+        }
         if now >= record_at {
             // Never past the hold's end or its retry.
             let left = [end_at(how), retry_at].into_iter().flatten().map(|d| d.saturating_sub(now)).min();

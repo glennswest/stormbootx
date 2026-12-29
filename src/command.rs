@@ -383,6 +383,26 @@ pub fn error(status: u16, why: &str) -> Vec<u8> {
     response(status, "application/json", format!("{{\"error\":\"{}\"}}", escape(why)).as_bytes())
 }
 
+/// The screen's line while holding (#294): how long is left, then where the
+/// API listens now. The time comes first: the screen cuts a long line's end.
+/// `end_s` is the hold's end, `again_s` the next boot of `hold_retry`; `at`
+/// is only the addresses whose sockets listen, so an API that is not up is
+/// never named.
+pub fn hold_text(end_s: Option<u64>, again_s: Option<u64>, at: &[String], port: u16) -> String {
+    let when = match (end_s, again_s) {
+        (Some(e), Some(a)) if a < e => format!("holding, the boot again in {a} s (L: the local disk)"),
+        (Some(e), _) => format!("holding {e} s, then the local disk (L: now)"),
+        (None, Some(a)) => format!("holding, the boot again in {a} s (L: the local disk)"),
+        (None, None) => String::from("holding until a command (L: the local disk)"),
+    };
+    let api = if at.is_empty() {
+        String::from("the API is not listening: no NIC holds a lease")
+    } else {
+        format!("API at {} port {port}", at.join(", "))
+    };
+    format!("{when}; {api}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +417,21 @@ mod tests {
             "{{\"host\":\"{host}\",\"id\":{id},\"command\":\"{command}\",\"args\":\"{args}\",\
              \"issued\":\"2026-10-22T03:00:00Z\",\"by\":\"stormcentral\",\"sig\":\"{SIG}\"}}"
         )
+    }
+
+    #[test]
+    fn the_hold_line_says_when_it_ends_and_names_only_what_listens() {
+        let at = [String::from("192.168.31.203"), String::from("192.168.31.204")];
+        assert_eq!(
+            hold_text(Some(118), None, &at, 9180),
+            "holding 118 s, then the local disk (L: now); API at 192.168.31.203, 192.168.31.204 port 9180"
+        );
+        assert!(hold_text(None, None, &at, 9180).starts_with("holding until a command (L"));
+        assert!(hold_text(None, Some(40), &at, 9180).starts_with("holding, the boot again in 40 s (L"));
+        assert!(hold_text(Some(90), Some(40), &at, 9180).starts_with("holding, the boot again in 40 s (L"));
+        assert!(hold_text(Some(30), Some(40), &at, 9180).starts_with("holding 30 s, then"));
+        let none = hold_text(Some(5), None, &[], 9180);
+        assert!(none.contains("not listening") && !none.contains("9180"), "{none}");
     }
 
     #[test]

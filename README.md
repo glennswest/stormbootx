@@ -1078,7 +1078,7 @@ bootloader starts (`api = <port>|off` in `stormboot.conf`; the claim's
 
 | request | answer |
 |---|---|
-| `GET /api/v1/status` | `phase` (`booting`, `attaching`, `holding`, `falling through`, `handed off`), `detail` (the failure when holding), the machine's `names` and `addresses`, `command_id` (the floor), the `pending` and `last` command with its result |
+| `GET /api/v1/status` | `phase` (`booting`, `attaching`, `holding`, `falling through`, `handed off`), `detail` (the failure when holding), `hold_left_s` (seconds until the hold ends by itself, `null` for none, #294), the machine's `names` and `addresses`, `command_id` (the floor), the `pending` and `last` command with its result |
 | `GET /api/v1/inventory` | the firmware inventory (`"v":2`, as in the claim): drives first, NICs, controllers, SMBIOS, CPU, memory |
 | `GET /api/v1/log` | every console line so far, the banner first (kept even with `syslog = off`) |
 | `GET /api/v1/log/last` | the previous start's `\stormboot\last.log` (#213); 404 when the medium has none |
@@ -1134,6 +1134,10 @@ that did not start) on a machine with a lease stays in stormbootx with the
 API up, the panel and the log saying so, for `hold =` seconds (`forever`, or
 `off`), then falls through as before. A machine with nothing local that
 boots holds until a command (server1 sat at a UEFI shell on 2026-10-14).
+The panel counts the hold down and names the API at the addresses where it
+listens at that moment, never one where it does not (#294): `HOLDING 118 S,
+THEN THE LOCAL DISK (L: NOW); API AT 192.168.31.203, 192.168.31.204 PORT 9180`.
+Once the hold is over the API is gone, and a node's own OS refuses port 9180.
 `hold_retry = <minutes>` runs the boot again that often while holding; `L` on
 the keyboard falls through at once. `install-config.yaml`'s
 `stormbootx_hold:` and `stormbootx_hold_retry:` are read when the media says

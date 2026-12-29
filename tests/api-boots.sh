@@ -40,8 +40,13 @@
 #              the same command again is refused the same way.
 #   apifloorbad (#238) StormBootCommandId holds `garbage`: no floor, so
 #              no command is taken this boot, rather than a floor of 0.
+#   apihold    (#294) forge1's shape: two NICs, `hold = 30`, a local disk that
+#              boots. Every second of the hold both addresses must answer
+#              GET status, with `hold_left_s` going down, three clients that
+#              connect and send nothing among them (two were enough to have
+#              the API refuse); then the local disk starts.
 
-case "${NET_ONLY:-}" in ""|api|apirecord|apimaint|apiretry|apistall|apifloor|apifloorbad) ;; *) return 0 ;; esac
+case "${NET_ONLY:-}" in ""|api|apirecord|apimaint|apiretry|apistall|apifloor|apifloorbad|apihold) ;; *) return 0 ;; esac
 command -v openssl >/dev/null || die "[api] openssl is not installed"
 command -v curl >/dev/null || die "[api] curl is not installed"
 command -v sfdisk >/dev/null || die "[api] sfdisk is not installed"
@@ -52,6 +57,8 @@ CMD_PUB=$(openssl pkey -in "$W/cmd.pem" -pubout -outform DER | tail -c 32 | od -
 [[ ${#CMD_PUB} -eq 64 ]] || die "[api] no Ed25519 public key"
 APIP=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 ME=mac-525400123456
+# apihold's: a second NIC and another local disk.
+API_NIC2=() API_DISK=
 
 # signed KEY HOST ID COMMAND [ARGS]: the command's JSON body.
 signed() {
@@ -120,8 +127,9 @@ api_boot() {
         -device virtio-scsi-pci,id=cdscsi \
         -drive if=none,id=cd0,media=cdrom,format=raw,readonly=on,file="$iso" \
         -device scsi-cd,drive=cd0,bus=cdscsi.0,bootindex=1 \
-        -drive if=none,id=ad,format=raw,file="$W/apidisk.img" \
+        -drive if=none,id=ad,format=raw,file="${API_DISK:-$W/apidisk.img}" \
         -device scsi-hd,drive=ad,bus=cdscsi.0,serial=APIDISK1 \
+        "${API_NIC2[@]}" -monitor unix:"$W/$name.mon",server,nowait \
         -display none -serial file:"$W/$name.serial" -no-reboot &
     API_QEMU=$!
 }
@@ -339,5 +347,57 @@ status=$(api_get /api/v1/status)
 sleep 3
 kill -0 "$API_QEMU" 2>/dev/null || { say "[apifloorbad] the VM went off: the poweroff ran"; api_fail apifloorbad; }
 kill "$API_QEMU" 2>/dev/null; wait "$API_QEMU" 2>/dev/null || true
+fi
+
+# ---------------------------------------------------------------- boot 8
+if [[ -z "${NET_ONLY:-}" || "$NET_ONLY" == apihold ]]; then
+cp "$OVMF_VARS" "$W/api.vars"
+cp "$W/localboot.img" "$W/holdboot.img"
+APIP2=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+API_DISK="$W/holdboot.img"
+API_NIC2=(-netdev "user,id=n1,net=10.0.3.0/24,hostfwd=tcp:127.0.0.1:$APIP2-:9180"
+          -device virtio-net-pci,netdev=n1,mac=52:54:00:12:34:58,romfile=)
+api_boot apihold
+console_wait apihold "hold        : holding for 30 s, then the local disk; the API at http://10.0." 180
+tr -d '\r' < "$W/apihold.serial" | grep -F "hold        : holding for 30 s" | grep -F "http://10.0.2.15:9180" \
+    | grep -qF "http://10.0.3.15:9180" || { say "[apihold] the hold does not name both NICs' addresses"; api_fail apihold; }
+# Three clients that say nothing, on the first NIC, for 12 s.
+python3 - "$APIP" <<'PY' &
+import socket, sys, time
+c = [socket.create_connection(("127.0.0.1", int(sys.argv[1]))) for _ in range(3)]
+time.sleep(12)
+PY
+idle=$!
+sleep 1
+over() { tr -d '\r' < "$W/apihold.serial" | grep -qF "hold        : 30 s and no command; the local disk"; }
+asked=0 first= last=
+while ! over; do
+    for p in "$APIP" "$APIP2"; do
+        s=$(curl -s -m 3 "http://127.0.0.1:$p/api/v1/status" || true)
+        if [[ $s != *'"phase":"holding"'* ]]; then
+            # The hold may have ended under this very request.
+            sleep 2; over && break 2
+            say "[apihold] port $p did not answer while holding (request $asked): ${s:-nothing}"
+            api_fail apihold
+        fi
+        asked=$((asked + 1))
+        left=$(sed -n 's/.*"hold_left_s":\([0-9]*\).*/\1/p' <<< "$s")
+        [[ -n $left ]] || { say "[apihold] no hold_left_s: $s"; api_fail apihold; }
+        first=${first:-$left} last=$left
+    done
+    if (( asked == 10 )); then
+        python3 "$ROOT/tests/screen.py" dump "$W/apihold.mon" "$W/apihold.ppm" \
+            && say "[apihold] png $(python3 "$ROOT/tests/screen.py" png "$W/apihold.ppm")"
+    fi
+    (( asked < 400 )) || { say "[apihold] the hold did not end"; api_fail apihold; }
+    sleep 0.7
+done
+wait "$idle" 2>/dev/null || true
+(( asked >= 30 && first > 20 && last < 6 )) \
+    || { say "[apihold] $asked answers, hold_left_s from $first to $last"; api_fail apihold; }
+say "[apihold] $asked of $asked requests answered on two NICs through the whole hold, hold_left_s from $first to $last"
+console_wait apihold "is there a TCP/IP stack in this firmware" 60
+kill "$API_QEMU" 2>/dev/null; wait "$API_QEMU" 2>/dev/null || true
+API_NIC2=() API_DISK=
 fi
 API_QEMU=

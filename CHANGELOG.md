@@ -3,6 +3,18 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+## [v0.53.2] — 2026-12-29
+
+### Fixed
+- **The hold's screen says when the hold ends, and names the API only where it listens** (#294). forge1's screen said `holding: API at …:9180` and not that it had 120 s; the port was tried, and refused. The line now counts down every second (`holding 118 s, then the local disk (L: now); API at …`), is made from the sockets that listen at that moment, and says so when none does; the header's clock moves with it. A lease that changes during a hold is followed, on the screen and in the log.
+- **Two silent clients could make a holding machine refuse connections** (#294). Each NIC had two API sockets, and a client that connects and sends nothing keeps one for up to 15 s. There are four now.
+
+### Added
+- `hold_left_s` in `GET /api/v1/status`: the seconds until the hold ends by itself, `null` when it does not (#294).
+
+### Tests
+- net-ovmf: `apihold`, a 30 s hold on two NICs with both addresses asked for its whole length and three silent clients connected.
+
 ## [v0.53.1] — 2026-12-29
 
 ### Fixed

@@ -63,7 +63,7 @@ image's bootloader starts (`src/api.rs`; README, *The API, commands and the
 hold*):
 
 ```
-GET  /api/v1/status      phase, detail, names, addresses, the floor, pending/last command
+GET  /api/v1/status      phase, detail, hold_left_s, names, addresses, the floor, pending/last command
 GET  /api/v1/inventory   phase 0's inventory
 GET  /api/v1/log         every console line so far
 POST /api/v1/command     a signed command → 202 {"accepted":<id>,…} | 400 | 403 | 409
@@ -100,6 +100,7 @@ unsigned, a bad signature, an `id` it has taken, another machine's name) is
 **Holding.** A failed network boot with a lease holds for `hold =` seconds
 (the goldens: 120; the binary's default: off), then falls through as every
 failure did; one with nothing local that boots holds until a command.
+`hold_left_s` in the status, and the screen, say how long is left (#294).
 `hold_retry =` boots again every N minutes. install-config.yaml's
 `stormbootx_hold:` / `stormbootx_hold_retry:` when the media says neither.
 

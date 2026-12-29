@@ -490,8 +490,11 @@ impl ApiConn {
     }
 }
 
-/// Listening sockets per NIC: one request at a time each.
-const API_SOCKETS: usize = 2;
+/// Listening sockets per NIC: one request at a time each. With every one
+/// taken smoltcp refuses the next connection, and a client that connects and
+/// sends nothing has its socket for `API_CONN_SECS`: two such clients made a
+/// holding machine refuse (#294).
+const API_SOCKETS: usize = 4;
 /// A connection that has not finished its request and response by then is
 /// dropped.
 const API_CONN_SECS: u64 = 15;
@@ -1163,6 +1166,17 @@ pub fn pump(ms: u64) {
 pub fn addresses() -> Vec<[u8; 4]> {
     let Ok(n) = net() else { return Vec::new() };
     n.addresses()
+}
+
+/// The leased addresses whose NIC has an API socket open (listening, or with
+/// a client on it): where the API can be reached now (#294).
+pub fn api_addresses() -> Vec<[u8; 4]> {
+    let Ok(n) = net() else { return Vec::new() };
+    n.nics
+        .iter()
+        .filter(|c| c.api.iter().any(|a| c.sockets.get::<tcp::Socket>(a.handle).is_open()))
+        .filter_map(|c| c.lease.as_ref().map(|l| l.address))
+        .collect()
 }
 
 /// Every NIC's DHCP reply, `(nic index, reply)`, for the NICs that hold a
