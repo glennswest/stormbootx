@@ -1525,7 +1525,7 @@ sc-build 'cargo build --release --target x86_64-unknown-uefi && mkdir -p t && \
   NIC=igb tests/media-ovmf.sh t/rn/boot/stormbootx-rustnic-usb.img "igb@6990341" "stormnic-igb 0.2.0: " "nic 0: driver stormnic-igb.efi" && \
   deploy/build-golden.sh stormbootx-mlx5test $PWD/t/mlx5 && tests/iso-layout.sh t/mlx5/boot/stormbootx-mlx5test.iso && \
   tests/usb-layout.sh t/mlx5/boot/stormbootx-mlx5test-usb.img t/mlx5/media && \
-  NIC=virtio tests/media-ovmf.sh t/mlx5/boot/stormbootx-mlx5test.iso "mlx5@4c770f9 test" "stormnic drivers verbose" "stormnic-mlx5.efi started" "; stormnic-virtio.efi drives it" "ours      : no NIC here for stormnic-mlx5.efi" && \
+  NIC=virtio tests/media-ovmf.sh t/mlx5/boot/stormbootx-mlx5test.iso "mlx5@6d762b4 test" "stormnic drivers verbose" "stormnic-mlx5.efi started" "; stormnic-virtio.efi drives it" "ours      : no NIC here for stormnic-mlx5.efi" && \
   STORMBOOTX_FW_MEDIA=1 REPRO_MEDIA="stormbootx stormbootx-rustnic stormbootx-disk stormbootx-rustnic-disk stormbootx-mlx5test" tests/repro.sh && \
   deploy/build-golden.sh stormbootx-arm64 $PWD/t/arm && \
   EFI_NAME=BOOTAA64.EFI tests/iso-layout.sh t/arm/boot/stormbootx-arm64.iso && \
@@ -1686,8 +1686,8 @@ pinned commit of its own repo: `stormnic-ixgbe.efi` (Intel 82599/X540/X552,
 beside a
 `STORMNIC-SOURCE.txt` naming each commit and digest; stormnic-e1000e's
 `src/ids.rs` must list exactly the IDs of `drivers.rs`'s e1000e family, or
-the build fails. `stormnic-mlx5.efi` (ConnectX-4/5/6, `STORMNIC_MLX5_REF`,
-#131) is in the default set since #73, once it passed on C2NR0Q2 and forge1
+the build fails. `stormnic-mlx5.efi` (ConnectX-4 and later, BlueField,
+`STORMNIC_MLX5_REF`, #131, #299; packets up to 9000 bytes, #165) is in the default set since #73, once it passed on C2NR0Q2 and forge1
 (stormnic-mlx5#1). `STORMNIC_DRIVERS` (default `ixgbe mlx4 virtio e1000e igb
 mlx5`) picks which; `STORMNIC_DRIVERS=virtio` builds one. It checks each is a PE
 boot-service driver (subsystem 11). There is no iPXE in it, on any medium or
@@ -1881,8 +1881,9 @@ hold it, the firmware's driver gets it back. The console says which:
 
 The fw medium carries no drivers at all, so it takes nothing.
 
-The same take-over gives a ConnectX-4/4 Lx/5/6 (`15b3:1013/1015/1017/1019/101b/101d/101f`,
-what stormnic-mlx5 claims) held by its firmware's FlexBoot driver to
+The same take-over gives a ConnectX-4/4 Lx/5/6 (`15b3:1013/1015/1017/1019/101b/101d/101f`),
+and since #299 a ConnectX-7 to 10 (`1021/1023/1025/1027/2101`) or a BlueField 1 to 4
+(`a2d2/a2d6/a2dc/a2df`), what stormnic-mlx5 claims (only the 4 Lx has been run), held by its firmware's FlexBoot driver to
 stormnic-mlx5, which every rustnic medium carries since #202 (the owner,
 2026-11-14: "stormbootx cannot be reliable without a proper driver");
 `stormbootx-mlx5test` is the same medium, verbose and with no `update =`. The ixgbe, mlx4, igb and e1000e families take
@@ -1900,7 +1901,7 @@ returns has named itself, and the console says what the firmware's driver left:
     [  3 s] 0000:00:02.0 1af4:1000: taken from Virtio PCI Driver; stormnic-virtio.efi drives it
 ```
 
-(That is OVMF with virtio: no ConnectX has run it yet. Opens at attributes 0x1 and
+(That is OVMF with virtio. Opens at attributes 0x1 and
 0x2 are lookups and hold nothing; a `BY_DRIVER` open is 0x10, and an `SNP on the
 handle` would make stormnic-mlx5 decline.) A driver that declines gives the NIC back; if the firmware's driver does
 not take it again the line says `this NIC has no driver`, and the boot goes on

@@ -26,7 +26,7 @@ Linux master's driver tables (fetched 2026-11-14).
   `PCI_ANY_ID`). That is every entry in `ixgbe_pci_tbl`, `igb_pci_tbl`,
   `e1000_pci_tbl`, `mlx4_pci_table` and `mlx5_core_pci_table`. A relabel
   needs no entry of its own. So the "hundreds" are subsystems, and the device
-  ids are few: mlx5 has 14 physical functions in Linux.
+  ids are few: mlx5 has 17 physical functions in Linux.
 - **So stormbootx and every stormnic driver match vendor:device only.** A
   subsystem match would miss every relabel nobody listed.
 
@@ -34,7 +34,7 @@ Linux master's driver tables (fetched 2026-11-14).
 
 | driver (pin) | ours | Linux | Linux has, we don't | we have, Linux doesn't |
 |---|---|---|---|---|
-| stormnic-mlx5 (4c770f9) | 7 | 14 | 1021 CX-7, 1023 CX-8, 1025 CX-9, 1027 CX-10, 2101 CX-10 NVLink-C2C, a2d2/a2d6/a2dc/a2df BlueField 1–4 (and 1011 Connect-IB, IB only) | — |
+| stormnic-mlx5 (6d762b4) | 16 | 17 | 1011 Connect-IB (InfiniBand only, no Ethernet port) | — |
 | stormnic-mlx4 (f801f0c) | 2 | 13 + ConnectX/-2 | 1005, 1006, 1008, 1009, 100a–100f, 1010 (MT275xx family members) | — |
 | stormnic-ixgbe (02fcc5d) | 37 | 52 | 82598: 10b6, 10c6, 10c7, 10c8, 10db, 10dd, 10e1, 10ec, 10f1, 10f4, 1508, 150b; E610: 57ae–57b2 | 155c X540 bypass, 155d 82599 bypass |
 | stormnic-igb (6990341) | 36 | 35 | DH89xxCC: 0438, 043a, 043c, 0440 | 10e2, 1509, 1534, 1535, 15f6 |
@@ -50,4 +50,7 @@ the same ids into `FAMILIES`, or the build fails.
 How it was checked: the five Linux tables were parsed for `PCI_VDEVICE(…)`,
 with the `*_DEV_ID_*` macros resolved from each driver's header. Each pinned
 driver's list came from `git show <pin>:src/ids.rs` (or `src/main.rs`'s
-`DEVICES`).
+`DEVICES`). The mlx5 row was read again on 2026-12-29 (#299): 1021 CX-7,
+1023 CX-8, 1025 CX-9, 1027 CX-10, 2101 CX-10 NVLink-C2C and a2d2/a2d6/a2dc/a2df
+BlueField 1–4 joined ours, and Linux's count, 14 here before, is 17. Of the 16,
+only 1015 (ConnectX-4 Lx) has been run with the driver.

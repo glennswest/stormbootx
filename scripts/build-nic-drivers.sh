@@ -11,7 +11,8 @@
 #   mlx4  -> stormnic-mlx4.efi    Mellanox ConnectX-3
 #   virtio -> stormnic-virtio.efi virtio-net (VMs: pve, OVMF), bound only
 #                                 with `prefer_media_drivers = virtio` (#108)
-#   mlx5  -> stormnic-mlx5.efi    Mellanox ConnectX-4/5/6 (#73); in the
+#   mlx5  -> stormnic-mlx5.efi    Mellanox ConnectX-4 and later, BlueField
+#                                 (#73, #299); in the
 #                                 default set since it passed on metal
 #                                 (stormnic-mlx5#1: C2NR0Q2, forge1)
 #   e1000e -> stormnic-e1000e.efi Intel 82574L, 82579, I217/I218/I219 (#70);
@@ -175,7 +176,15 @@ STORMNIC_MLX5_REPO="https://github.com/glennswest/stormnic-mlx5.git"
 # proven, of C2NR0Q2's 2 silent minutes in ExitBootServices
 # (stormkernel#1167). The same IDs. Driver sha256 7376b398… (its
 # repro-check). Not yet on a card: a C2NR0Q2 boot is the proof.
-STORMNIC_MLX5_REF="4c770f9e8c1da3fd47b8d497cd5999b8f1db45bd"
+# 6d762b4 (#299, stormnic-mlx5#7, #9): jumbo frames: the SNP reports
+# MaxPacketSize up to 9000, what the port and the vport pass (PMTU and the
+# vport's MTU raised at bind; a refusal leaves what they had), so a g16 lease
+# offering DHCP option 26 runs at 9000 (#165); the port line ends `SNP
+# installed, MTU 9000`. Nine more IDs: ConnectX-7 to 10 (1021, 1023, 1025,
+# 1027, 2101) and BlueField 1 to 4 (a2d2, a2d6, a2dc, a2df), none of them
+# ever run with this driver; MLX5_TAKE_OVER carries them. Driver sha256
+# 105999f7… (its repro-check). Not yet on a card.
+STORMNIC_MLX5_REF="6d762b4f180c5f8a1fd05e4896dfef1bf2ccb601"
 STORMNIC_E1000E_REPO="https://github.com/glennswest/stormnic-e1000e.git"
 # d0bc5ec (v0.1.0, #70, stormnic-e1000e#1): SNP for the 82574L and the PCH
 # 82579/I217/I218/I219, 67 device IDs listed from pci.ids 2026.11.06

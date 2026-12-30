@@ -78,7 +78,8 @@ struct Family {
 /// virtio-net: the one NIC a firmware always has a driver for (every OVMF's
 /// VirtioNetDxe). Modern virtio 1.x and transitional; the driver declines a
 /// transitional device without the 1.x capabilities, and then the firmware's
-/// is given it back. mlx5: a ConnectX-4/5/6 under FlexBoot (#131). e1000e:
+/// is given it back. mlx5: a ConnectX-4 or later, or a
+/// BlueField, under FlexBoot (#131, #299). e1000e:
 /// an Intel 82574L or chipset GbE under Intel's UNDI or iPXE (#70). ixgbe:
 /// Intel 82599/X540/X550/X552 10G (#29). mlx4: ConnectX-3 (#34). igb: Intel
 /// 82575/82576/82580/I350/I354/I210/I211 1G (#69). realtek: RTL8125/RTL8126
@@ -150,9 +151,11 @@ const IGB_IDS: &[(u16, u16)] = &[
 
 /// The physical functions stormnic-mlx5 claims (its `DEVICES`, at the pin in
 /// `scripts/build-nic-drivers.sh`), which `take_over` takes
-/// from the firmware's driver (#131). ConnectX-7 (1021) is not here: the
-/// driver does not claim it, and a take it would decline only disturbs a
-/// working NIC.
+/// from the firmware's driver (#131): ConnectX-4 to 6, and since #299
+/// ConnectX-7 to 10 (1021 to 1027, 2101) and BlueField 1 to 4 (a2d2 to a2df).
+/// Only the ConnectX-4 Lx (1015) has been run. An ID the driver does not
+/// claim must not be here: a take it would decline only disturbs a working
+/// NIC.
 const MLX5_TAKE_OVER: &[(u16, u16)] = &[
     (0x15b3, 0x1013),
     (0x15b3, 0x1015),
@@ -161,6 +164,15 @@ const MLX5_TAKE_OVER: &[(u16, u16)] = &[
     (0x15b3, 0x101b),
     (0x15b3, 0x101d),
     (0x15b3, 0x101f),
+    (0x15b3, 0x1021),
+    (0x15b3, 0x1023),
+    (0x15b3, 0x1025),
+    (0x15b3, 0x1027),
+    (0x15b3, 0x2101),
+    (0x15b3, 0xa2d2),
+    (0x15b3, 0xa2d6),
+    (0x15b3, 0xa2dc),
+    (0x15b3, 0xa2df),
 ];
 
 /// What stormnic-e1000e binds (its `src/ids.rs` at the pinned commit, from

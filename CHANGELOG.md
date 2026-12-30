@@ -3,6 +3,15 @@
 ## [Unreleased]
 <!-- New unreleased changes go here -->
 
+## [v0.54.0] — 2026-12-29
+
+### Added
+- #299: the rustnic media carry stormnic-mlx5 6d762b4 (was 4c770f9), which carries packets of up to 9000 bytes, so a ConnectX on a network whose DHCP offers option 26 runs at 9000 instead of 1500 (#165): the lease line should read `mtu 9000 (DHCP option 26)`, and the driver's port line ends `SNP installed, MTU 9000`. With no option 26 it stays at 1500. Not run on a card yet.
+- #299: ConnectX-7, 8, 9 and 10 (15b3:1021, 1023, 1025, 1027, 2101) and BlueField 1 to 4 (a2d2, a2d6, a2dc, a2df) are taken from the firmware's driver for stormnic-mlx5, as the ConnectX-4 to 6 are. None of them has been run with it. A card it does not bind goes back to the firmware's driver.
+
+### Documentation
+- `docs/pci-ids.md`: Linux's mlx5 table has 17 physical functions, not 14.
+
 ## [v0.53.2] — 2026-12-29
 
 ### Fixed

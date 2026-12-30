@@ -58,7 +58,7 @@
 #                                 stormnic-virtio.efi (STORMNIC_VIRTIO_REF, #108),
 #                                 stormnic-e1000e.efi (STORMNIC_E1000E_REF, #70),
 #                                 stormnic-igb.efi (STORMNIC_IGB_REF, #69), stormnic-mlx5.efi (STORMNIC_MLX5_REF,
-#                                 #202: it takes a ConnectX-4/5/6 from FlexBoot and
+#                                 #202: it takes a ConnectX-4 or later from FlexBoot and
 #                                 brings it up, speed and FEC), and no iPXE
 #   media/, media.files           as above (#83)
 #   SHA256SUMS, BUILD
